@@ -59,18 +59,21 @@ def load_variant(spec, device="cpu", log=print):
     Options change the checkpoint's model without training it: ``key=value`` overrides a config field (e.g.
     ``bridge_end_comb=1``); ``mined=<file>`` re-applies per-key B from a ``scripts/mine_notes.py`` file (the tuning
     is left as it is); ``pedal_theta=<CC>`` moves the sustain value at which the dampers lift half-way (0-127,
-    within the parameter's range, about 15-91)."""
+    within the parameter's range, about 15-91); ``table=<file>`` applies a per-key partial table
+    (``scripts/partial_table.py``, ``apply_partial_table``)."""
     label, rest = spec.split("=", 1)
     parts = rest.split(":")
     i = max(j for j, p in enumerate(parts) if p in ("physics", "residual"))
     ckpt, mode = ":".join(parts[:i]), parts[i]
-    overrides, mined, theta = {}, None, None
+    overrides, mined, theta, table = {}, None, None, None
     for opt in filter(None, ":".join(parts[i + 1:]).split(",")):
         k, v = opt.split("=", 1)
         if k == "mined":
             mined = v
         elif k == "pedal_theta":
             theta = float(v)
+        elif k == "table":
+            table = v
         else:
             overrides[k] = _parse_value(v)
     model = load_model(ckpt, device=device, **overrides)
@@ -83,7 +86,44 @@ def load_variant(spec, device="cpu", log=print):
         from .fit_init import apply_mined_priors
         with open(mined) as f:
             apply_mined_priors(model, json.load(f), log=log, set_cents=False)
+    if table:
+        apply_partial_table(model, table)
     return label, model, mode == "residual"
+
+
+def apply_partial_table(model, path):
+    """Each note's first ``NP`` partials scaled by the table's level and their decay changed by its slope (dB, dB/s,
+    linear in x = (velocity - 64) / 64; ``scripts/partial_table.py``): the amplitudes (``amp``, and ``bus_amp`` that
+    the coupled strings render) and the decay rates ``alpha`` of every mode of the partial, at the strike. The
+    sympathetic bank's strings (``phantoms=False``) are left as they are."""
+    st = torch.load(path, map_location="cpu", weights_only=False)
+    dev = next(model.parameters()).device
+    T = {k: st[k].to(dev) for k in ("a0", "a1", "b0", "b1")}
+    NP = T["a0"].shape[1]
+    cap_db, cap_dbs = st.get("cap_db", 12.0), st.get("cap_dbs", 12.0)
+    modes0 = model.physics.modes
+
+    def modes(ki, u, *a, **k):
+        out = modes0(ki, u, *a, **k)
+        if not k.get("phantoms", True):
+            return out
+        out = dict(out)
+        x = (127.0 * u - 64.0) / 64.0  # [B, N]
+        lvl = (T["a0"][ki] + T["a1"][ki] * x[..., None]).clamp(-cap_db, cap_db)  # [B, N, NP]
+        slope = (T["b0"][ki] + T["b1"][ki] * x[..., None]).clamp(-cap_dbs, cap_dbs)
+        P = out["freq"].shape[2]
+        g = torch.ones(*ki.shape, P, device=dev, dtype=out["amp"].dtype)
+        g[..., :NP] = 10 ** (lvl / 20)
+        da = torch.zeros_like(g)
+        da[..., :NP] = -slope * math.log(10) / 20  # amplitude rate (1/s): a negative slope decays faster
+        g = g[..., None]  # [B, N, P, 1]
+        out["amp"] = out["amp"] * g
+        if "bus_amp" in out:
+            out["bus_amp"] = out["bus_amp"] * torch.broadcast_to(g, out["freq"].shape)[..., None, None]
+        out["alpha"] = (out["alpha"] + da[..., None]).clamp(min=1e-3)
+        return out
+
+    model.physics.modes = modes
 
 
 @torch.no_grad()

@@ -13,7 +13,11 @@ with the per-strike variation on and another noise seed: a piano that *is* the m
   upper partials (9+) fading twice as fast; partials 1-8 fading 1.3 times as fast; partials 5-8 +3 dB; the notes
   from C5 up +3 dB (their strings); the aftersound (the unison's other strings, the beating's depth) +6 dB; the
   mechanical noise +6 dB (energy between the partials); the knock +5 dB (the attack parts' power and the knock
-  impulse).
+  impulse). With ``--changes``, any of these and the physics' predictable errors (docs/physics_revamp.md 15.4,
+  ``EXTRA``): a per-key spectral shape (sd 3 dB per key and 1/3 octave), the partials over 3 kHz +-3 dB from pp to ff,
+  the partials at 1.6-6 kHz +1.5 dB at the strike (gone after 1 s). Partial gains reach the coupled strings through
+  ``bus_amp`` (``amp`` alone renders nothing there: before 2026-10-05 the partial changes read 0 on coupled models);
+  the aftersound change is the uncoupled model's only.
 * **sweeps**: the reference with one setting moved both ways against the take: each term's best setting (0 is right;
   elsewhere, the term is biased by the take's variation) and how much it rises at the sweep's ends (what it sees of
   the setting, either way). The knock at -8 ... +4 dB (the take's onsets carry the per-strike timing scatter: a term
@@ -53,6 +57,11 @@ from pianonn.train import fixed_batches  # noqa: E402
 
 CHANGES = ("upper partials fade x2", "partials 1-8 fade x1.3", "partials 5-8 +3 dB", "C5 up +3 dB", "aftersound +6 dB",
            "noise +6 dB", "knock +5 dB")
+# the physics' predictable errors (docs/physics_revamp.md 15.4): a per-key spectral shape (every key and 1/3-octave band
+# its own fixed gain, sd 3 dB, seed 0), the highs' range with velocity (partials over 3 kHz +-3 dB from pp to ff),
+# brighter early (partials at 1.6-6 kHz +1.5 dB at the strike, the boost gone after 1 s: a faster decay)
+EXTRA = ("key shape 3 dB", "highs +-3 dB with velocity", "1.6-6 kHz +1.5 dB early")
+THIRDS = [30.0, 100.0] + [100.0 * 2 ** ((k + 1) / 3) for k in range(20)]
 OLD_TOTAL = {"band": 1.0, "fine": 0.25, "attack": 0.5, "level": 0.5, "onset": 0.5}
 SWEEPS = {  # name: (unit, settings); evenly spaced: parabolic() needs it
     "knock": ("dB", (-8.0, -6.0, -4.0, -2.0, 0.0, 2.0, 4.0)),
@@ -68,10 +77,19 @@ class Change:
     def __init__(self, model, name=None, sweep=None, x=0.0):
         self.model, self.name, self.sweep, self.x = model, name, sweep, x
         self.knock = x if sweep == "knock" else (5.0 if name == "knock +5 dB" else 0.0)
+        g = torch.Generator().manual_seed(0)
+        self.key_db = torch.randn(88, len(THIRDS) + 1, generator=g) * 3.0
 
     def __enter__(self):
         m, name, knock, sweep, x = self.model, self.name, self.knock, self.sweep, self.x
         modes0, noise0, attack0 = m.physics.modes, m.render_noise, m.noise.attack_power
+
+        def scale(out, g):
+            """Partial gains ``g`` (broadcast to ``freq`` [B, K, P, M]) on ``amp`` and, for the coupled strings, on
+            ``bus_amp`` [B, K, P, M, 4, 2] (what they render; ``amp`` alone changes nothing there)."""
+            out["amp"] = out["amp"] * g
+            if "bus_amp" in out:
+                out["bus_amp"] = out["bus_amp"] * torch.broadcast_to(g, out["freq"].shape)[..., None, None]
 
         def modes(*a, **k):
             out = modes0(*a, **k)
@@ -86,18 +104,30 @@ class Change:
                 al = out["alpha"].clone()
                 al[..., :8, :] = al[..., :8, :] * 1.3
                 out["alpha"] = al
-            elif name == "C5 up +3 dB":
-                amp = out["amp"].clone()
-                amp[a[0] >= 72 - 21] = amp[a[0] >= 72 - 21] * 10 ** (3 / 20)  # the first argument: key index
-                out["amp"] = amp
+            elif name == "C5 up +3 dB":  # the first argument: key index
+                scale(out, torch.where(a[0] >= 72 - 21, 10 ** (3 / 20), 1.0)[..., None, None])
             elif name == "partials 5-8 +3 dB":
-                amp = out["amp"].clone()
-                amp[..., 4:8, :] = amp[..., 4:8, :] * 10 ** (3 / 20)
-                out["amp"] = amp
+                g = torch.ones_like(out["freq"])
+                g[..., 4:8, :] = 10 ** (3 / 20)
+                scale(out, g)
             elif name == "aftersound +6 dB":
                 amp = out["amp"].clone()
                 amp[..., 1:] = amp[..., 1:] * 2
                 out["amp"] = amp
+            elif name == "key shape 3 dB":
+                f = out["freq"]
+                band = torch.bucketize(f, torch.tensor(THIRDS, device=f.device))
+                db = self.key_db.to(f.device)[a[0][..., None, None].expand_as(f), band]
+                scale(out, 10 ** (db / 20))
+            elif name == "highs +-3 dB with velocity":
+                f = out["freq"]
+                db = 3.0 * (2 * a[1][..., None, None] - 1) * (f > 3000)
+                scale(out, 10 ** (db / 20))
+            elif name == "1.6-6 kHz +1.5 dB early":
+                f = out["freq"]
+                m = (f > 1600) & (f < 6000)
+                scale(out, torch.where(m, 10 ** (1.5 / 20), 1.0))
+                out["alpha"] = torch.where(m, out["alpha"] + 1.5 / 20 * np.log(10) / 1.0, out["alpha"])
             if sweep in ("decay 1-8", "decay 9+") and x:
                 al = out["alpha"].clone()
                 sl = slice(0, 8) if sweep == "decay 1-8" else slice(8, None)
@@ -166,6 +196,7 @@ def main():
     ap.add_argument("--batch", type=int, default=4)
     ap.add_argument("--sweeps", nargs="*", default=list(SWEEPS), help=f"of {list(SWEEPS)}; none: no sweeps")
     ap.add_argument("--no-sweep", action="store_true")
+    ap.add_argument("--changes", nargs="*", default=list(CHANGES), help=f"of {list(CHANGES + EXTRA)}")
     ap.add_argument("--exposure-pow", type=float, default=2.0, help="PartialView's exposure_pow (pooled_exposed)")
     ap.add_argument("--energy", action="store_true", help="energy scores (implies --ref-strike); see above")
     ap.add_argument("--take-seed", type=int, default=1, help="the take's seed (the reference's is 0, its second draw's 2)")
@@ -234,7 +265,7 @@ def main():
         add("vs recording", terms(ref, rec, b, notes))
         if args.energy:
             add("floor self", terms(ref, render(b, 2, True)["audio"], b, notes))
-        for c in CHANGES:
+        for c in args.changes:
             with Change(model, c):
                 y = render(b, 0, args.ref_strike)["audio"]
                 y2 = render(b, 2, True)["audio"] if args.energy else None
@@ -276,13 +307,13 @@ def main():
              "Mean per excerpt. Changes: the change minus the reference, both against the take, as a share of the floor; "
              "in brackets the multiple of its standard error (excerpts grouped by piece; the onset term is pooled per "
              "batch, so its error is rough).",
-             "", "| term | floor | gap (recording) | gap / floor | " + " | ".join(CHANGES) + " |",
-             "|---|---|---|---|" + "---|" * len(CHANGES)]
+             "", "| term | floor | gap (recording) | gap / floor | " + " | ".join(args.changes) + " |",
+             "|---|---|---|---|" + "---|" * len(args.changes)]
     for k in keys:
         fl, sc = R["floor"][k], scale[k]
         g, gse, _ = clustered_mean(R["vs recording"][k] - fl, pieces)
         cells = []
-        for c in CHANGES:
+        for c in args.changes:
             m, se, _ = clustered_mean(R[c][k] - fl, pieces)
             cells.append(f"{m / sc:+.3f} ({m / se:+.1f})" if se > 0 else f"{m / sc:+.3f}")
         lines.append(f"| {k} | {sc:.4f} | {g:+.4f} ± {2 * gse:.4f} | {g / sc:.2f} | " + " | ".join(cells) + " |")
@@ -324,13 +355,13 @@ def main():
               "match over the set), read-by-read terms and the onset term as means, and their weighted sum "
               f"(weights {WEIGHTS}). Changes as above; in brackets the multiple of the standard error by leaving one "
               "piece out at a time. The gap of a pooled term includes each piece's recording level.", "",
-              "| term | floor | gap (recording) | gap / floor | " + " | ".join(CHANGES) + " |",
-              "|---|---|---|---|" + "---|" * len(CHANGES)]
+              "| term | floor | gap (recording) | gap / floor | " + " | ".join(args.changes) + " |",
+              "|---|---|---|---|" + "---|" * len(args.changes)]
     for k in ckeys:
         fl = stat("floor", k, every, True)  # the plain distance: the unit
         g, gse = jackknife(lambda i: stat("vs recording", k, i) - stat("floor", k, i), pieces)
         cells = []
-        for c in CHANGES:
+        for c in args.changes:
             m, se = jackknife(lambda i: stat(c, k, i) - stat("floor", k, i), pieces)
             cells.append(f"{m / fl:+.3f} ({m / se:+.1f})" if se > 0 else f"{m / fl:+.3f}")
         lines.append(f"| {k} | {fl:.4f} | {g:+.4f} ± {2 * gse:.4f} | {g / fl:.2f} | " + " | ".join(cells) + " |")

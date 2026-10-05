@@ -19,6 +19,11 @@ interval, per term; the held-out sets pooled (validation + test); the difference
 of each model's difference from the first (the sign of over-fitting: does a model gain on the training pieces what it
 does not gain on the others?); per piece, how much leaving it out moves each difference.
 
+A spec ending ``+split=<split predictor>`` scores the render corrected per part (``SplitCorrected``: the strings and
+the noises, each through its own causal graphic equaliser). A spec ending ``+full=<predictor>`` or
+``+mean=<predictor>`` scores the model's render corrected by
+``scripts/error_correct.py``'s predicted error (the whole prediction, or its mean per band).
+
 Per-excerpt data are saved (``<out>/data/<set>__<label>.pt``) and reused when present, so models can be added later.
 """
 
@@ -130,7 +135,14 @@ def main():
         label = spec.split("=", 1)[0]
         todo = [st for st in args.sets if not os.path.exists(os.path.join(args.out, "data", f"{st}__{label}.pt"))]
         if todo:
-            _, model, residual = load_variant(spec, device=dev, log=lambda m: None)
+            base, _, cor = spec.partition("+")  # "+full=<predictor>" / "+mean=<predictor>": scripts/error_correct.py
+            _, model, residual = load_variant(base, device=dev, log=lambda m: None)
+            if cor:
+                from error_correct import Corrected, Corrector, SplitCorrected
+
+                mode, path = cor.split("=", 1)
+                model = (SplitCorrected(model, Corrector(path, args.data, dev)) if mode == "split"
+                         else Corrected(model, Corrector(path, args.data, dev), mode))
             if comp is None:
                 comp = CompositeLoss(model.cfg.sample_rate).to(dev)
             for st in todo:
@@ -140,6 +152,8 @@ def main():
                     sets[st] = fixed_batches(ds, args.examples, 1, dev)
                     piece_names[st] = [p["id"] for p in ds.pieces]
                 log(f"{label}: {st} ({args.examples} excerpts)")
+                if hasattr(model, "piece_names"):
+                    model.piece_names = piece_names[st]
                 d = score_set(model, residual, sets[st], comp, log)
                 d["spec"] = spec
                 torch.save(d, os.path.join(args.out, "data", f"{st}__{label}.pt"))

@@ -991,3 +991,278 @@ the highs' variation with dynamics and time are the systematic pieces found; bot
 and fits, with too little per-key freedom or too little range. A deterministic residual could target them (per key
 and partial, or brightness against level), and their size bounds what it can gain: about 1-1.5 dB rms of an error
 of 3.3-5.3 dB.
+
+### 15.2 The error by ear (`scripts/error_listen.py`, `samples/physics_revamp/error/`, local)
+
+The 8 listening excerpts of 12 (`samples/physics_revamp/main`), rendered by the same physics (no residual, no per-strike
+variation), scaled to the recording's energy per excerpt; per channel on a 2048-point STFT: `rec_excess` (the
+recording's magnitude minus the render's where positive, the recording's phase), `render_excess` (the other way), and
+the plain waveform difference. Levels re the recording: rec_excess −5.9 … −8.6 dB, render_excess −7.5 … −8.6 dB; the
+waveform difference +2.2 … +3.1 dB, about the sum of two unrelated signals (+3 dB): the phases, beat timings and noise
+of the two never line up, so it is the two pianos at once. The excess tracks are bin by bin at 85 ms, so they also hold
+the timing and beat-phase differences the analysis of 15 calls unpredictable, and spectral subtraction leaves some
+"musical noise" of its own (an artefact of the method, not of either piano).
+
+### 15.3 The render's past as a predictor (`scripts/error_render_past.py`, `runs/physics_revamp/error/render_past.md`)
+
+The owner's question: a correction applied while playing has the MIDI and the render's past; does the render's past
+hold something the MIDI does not show the predictor? The render is a deterministic function of the MIDI, so it can add
+no information, only a form of it that is easier to learn (what still rings under the pedal, which partials overlap),
+and the MIDI CNN of 15 saw only +-0.6 s. The catch (mine): the error is recording minus render, so a predictor that
+sees the render can lower it by cancelling the render's own fluctuations, pulling the render towards its average; that
+gains on the score and loses variation (duller). So besides the explained share, the corrected output's spread against
+the recording's, within clips: slow (0.5 s average of the level) and fast (the rest: beats, frame noise).
+
+On the same frames (held-out, 2 seeds each; frames at least 2.64 s into a clip so every past window is full):
+
+| predictor | explained | output spread re the recording, slow (low / mid / high bands) | fast |
+|---|---|---|---|
+| (the render alone) | — | 0.96 / 0.99 / 0.92 | 0.97 / 0.95 / 0.92 |
+| MIDI, +-0.6 s | 0.076 | 0.98 / 1.00 / 0.94 | 0.99 / 0.96 / 0.93 |
+| MIDI, + its past 2.5 s | 0.090 | 0.97 / 1.00 / 0.94 | 0.99 / 0.95 / 0.93 |
+| MIDI, + the render's past 2.5 s (to 100 ms before) | 0.085 | 0.96 / 1.00 / 0.94 | 0.99 / 0.96 / 0.93 |
+| MIDI, + the render +-0.6 s | 0.176 | 0.92 / 0.97 / 0.92 | 0.89 / 0.91 / 0.92 |
+
+- The render's past adds nothing a longer MIDI window does not (0.085 against 0.090; in the highs less, 0.057 against
+  0.084). A longer MIDI context helps a little (+0.014): the correction should see ~2.5 s of history.
+- The render's present doubles the explained share, and its corrected output varies less than the render itself
+  (fast spread 0.89-0.91 against 0.95-0.97): the gain is mostly the render's own fluctuations cancelled, the
+  regression to the mean of 15. The MIDI-only corrections move the spread towards the recording's instead.
+- So a deterministic correction should be a function of the MIDI (with ~2.5 s of past), not of the render; the
+  render's past stays useful as conditioning for a generative pass, which matches distributions instead of means.
+
+### 15.4 Acting on the predictable part (`runs/physics_revamp/score_check/`, `runs/physics_revamp/eq/`)
+
+**Does the training score see it?** `scripts/score_check.py --energy` on the stereo model, 48 validation excerpts, with
+three new changes (`--changes`; and a fix: partial gains now reach the coupled strings through `bus_amp`, where the old
+partial changes had read 0). Composite rise in floors (z): partials 5-8 +3 dB (the known reference) +0.15 (3.8); a
+per-key spectral shape, sd 3 dB per key and 1/3 octave, +0.37 (9.8); 1.6-6 kHz +1.5 dB at the strike, gone after 1 s,
++0.10 (3.7); the partials over 3 kHz +-3 dB from pp to ff +0.03 (2.0). So the score sees the per-key shape and the
+brightness; it is nearly blind to the highs' range with dynamics (its pooled terms pool loud and soft excerpts, so a
++- change cancels; mine).
+
+**The per-key map is small.** Shrunk per-key means per band (frames 0.05-0.5 s after an onset, <= 3 notes, the latest
+onset's key) from the training pieces remove 3.5 % of the held-out error's variance on those frames beyond the band
+means, ~1 % on all frames; the stripes of 15.1 are mostly scatter. Not built.
+
+**The long-term balance is not.** The mean error per band (training pieces, symmetric mask) is flat to ~+-0.5 dB up to
+1 kHz and rises to +1.3 ... +2.5 dB above 2 kHz (held-out +1.8 ... +3.0 dB), at every time since the onset (0-0.05 s
+to 2-9 s) and about alike across velocities: the recordings are brighter than the model everywhere, which points at
+the recording chain more than the hammers (mine). The residual does not change it (with and without, 24 held-out
+clips: <= 0.8 dB). The microphones' octave EQ (`room.mic_eq_db`) can hold it, and moved <= 0.3 dB in training (at
+0.003 dB per step it could have moved several dB). `scripts/eq_from_error.py` fits the EQ change to the training
+pieces' curve (least squares on the crossover masks): +1.1 / +1.7 / +2.3 dB at 2 / 4 / 8 kHz, < 0.6 dB below,
+added to every condition, bus and microphone (`eq/eq.pt`). On the 8 listening excerpts (`samples/physics_revamp/eq/`)
+the balance above 1.6 kHz goes from +0.1 ... +2.2 dB to -1.0 ... +1.1 dB.
+
+Paired composite (`eq/paired/`, 256 held-out excerpts, 23 pieces): eq − stereo **-0.032 [-0.051, -0.005]** (test
+-0.046, validation -0.004 [-0.030, +0.018]), mostly the pooled between-partials term (-0.019) and the level term. The
+score prefers the brighter balance, so training missed an optimum its loss sees: why (other parameters taking the
+gradient, the EQ's weak share of it, too short a run) is open.
+
+### 15.6 The "damper" sound was the listening files' cold start (`scripts/damper_check.py`, `runs/physics_revamp/damper/`)
+
+The owner heard a loud damper-like sound in the model, absent from the recordings, clearest at the very start of
+listening excerpt 3. Checked in turn (mine): the key-release noise is at its initial level and contributes < -65 dB;
+the pedal-mechanism noise grew in training (+40 dB at 40 Hz, +20 dB at 174 Hz, decay 30 -> 80 ms) but changes the level
+around 240 isolated pedal presses and releases by < 0.5 dB, and the sound stays with either noise off; nor is it the
+residual, the per-strike variation, the board's ring-up, the sympathetic bank or the dampers (pedal held throughout).
+It is the render's start: `scripts/ab_render.py` rendered every excerpt from its first sample, so each listening file
+began from silence with the earlier notes already sounding while the room and strings filled in. Against the same
+excerpt rendered from 1 s earlier, the difference is 3 dB under the recording in the first 100 ms (mostly 120-500 Hz),
+gone after ~0.5 s. Training never heard it (its first second is warm-up, outside the loss). `ab_render.py` now renders
+through `measures.render_clips` (1 s of warm-up discarded); every listening file before 2026-10-05 has the artefact at
+its start. Remaining: after that 1 s of warm-up the two renders still differ at -20 ... -25 dB re the recording, so
+some state takes longer to settle (not looked into).
+
+Also found on the way: the sympathetic bank is on but sits 36-46 dB under the mix on the 8 listening excerpts (bank on
+against off); +20 dB on its gain is audible (owner: "it sounds like something"; `samples/physics_revamp/symp/`). It
+has never been set by a measure that sees it (14.3, 16.4: the halo measure reads between the partials, where the bank
+does not answer) and gets no gradient from the band terms; to be done properly once the score's blind spots are known.
+
+### 15.5 How large the predictable part is (`scripts/error_bound.py`; `error/bound.md`, `error16/bound.md`)
+
+The 40-55 % recovery of 15.1's controls mixes two things: the predictor's weakness, and the recording's own level at
+each frame, which sets how much an added sine changes it in dB and which no MIDI predictor can know. So: controls added
+to the render's band power instead (a sine at 2.5 f0 per onset; powers of unrelated signals add), whose change in the
+error is a function of the MIDI, so a perfect predictor recovers all of it; and a learning curve. Predictor: the MIDI
+roll +-0.6 s plus 2.5 s of its past (15.3), early-stopped on a tenth of the training pieces; held-out pieces, frames
+>= 2.64 s into a clip.
+
+| data | recovered of a known MIDI effect (2.3 / 1.0 / 0.4 dB rms) | explained, 1/4 / 1/2 / all training clips | wider net (256) |
+|---|---|---|---|
+| 8 h (`error/`) | 0.75 / 0.68 / (noisy) | 0.027 / 0.055 / 0.083 | 0.097 |
+| 16 h (`error16/`, the same draw continued, `--skip-hours 8`) | 0.80 / 0.79 / 0.82 | 0.055 / 0.093 / 0.123 | 0.132 |
+
+Still data-limited at 16 h, though bending (+0.038, then +0.030 per doubling). The predicted part is 1.37 dB rms of a
+3.77 dB error; over the efficiency, **~17 % of the frame error is predictable from the MIDI** (a floor: more data and
+other predictors would find more; mine).
+
+### 15.7 The predictable part as a correction (`scripts/error_correct.py`, `runs/physics_revamp/correct/`)
+
+The 16 h predictor (held-out 0.135) applied to the render as a filter changing with the music: per 20 ms frame its
+predicted error per 1/3-octave band, interpolated across frequency, on both channels' STFT magnitudes. On the
+stereo-trained physics (no residual: what it was fitted on), against the same with only the predictor's mean per band
+(a fixed EQ). Listening: `samples/physics_revamp/correct/` (recording, physics, mean, full); the varying part is
+1.3-1.7 dB rms on the 8 excerpts. Paired composite, 256 held-out excerpts (`correct/paired/`, `paired_vs_mean/`):
+
+| | composite | band | partials | between | onset | between_pooled | level |
+|---|---|---|---|---|---|---|---|
+| mean − physics | -0.058 [-0.079, -0.030] | -0.001 | -0.001 | +0.001 | -0.009 | -0.029 | -0.021 |
+| full − mean | -0.011 [-0.021, +0.009] | -0.003 [-0.004, -0.002] | -0.005 [-0.006, -0.004] | +0.007 [+0.004, +0.012] | -0.004 | -0.009 | -0.004 |
+
+The fixed EQ again does most (as 15.4). The varying part improves the band, partials and onset terms clearly, and
+makes the energy between the partials worse: a band gain raises everything in the band, while the predicted error is
+mostly about the partials (mine). In sum not significant (-0.011 [-0.021, +0.009]). So as a filter on the audio the
+predictable part helps where it belongs and harms where it does not; it belongs in what makes the partials, the
+physics' own settings (the next step: fit them to the predicted error, and see what the score says of each).
+
+### 15.8 The loop: train the physics towards its predicted error, measure again (`scripts/train_target.py`; `runs/physics_revamp/round0/` - `round2/`)
+
+Each round: the 16 h of 2018 training pieces rendered by the current physics, split per 1/3-octave band into the
+energy at the sounding keys' partials and between them (`error_predict.py render --split`: a 4096-point
+Blackman-Harris STFT, partial regions +-4.5 bins or 7 cents around the model's partial table; `tests/test_error_split.py`),
+a predictor fitted to the 42 errors (`error_correct.py fit --split`), then the physics trained ~30 min towards its own
+split levels plus the predicted error (Huber, delta 3 dB; all parameters but the conditioning and the frozen
+frequencies; early-stopped on the share of the predicted error absorbed on 64 held-out excerpts). Held-out share of the
+error the fresh predictor explains (single fits; 4474 clips fitted, 942 held out):
+
+| round | physics | predictor share | training: best absorbed share |
+|---|---|---|---|
+| 0 | `eq/eq.pt` | 0.118 | |
+| 1 | trained towards round 0's prediction | 0.088 | partials 0.19, between 0.24 (step 1000) |
+| 2 | round 1 trained towards round 1's prediction | 0.066 | 0.090 (early stop, step 1600) |
+
+The predictable part shrinks each round (0.118 -> 0.066): the physics can take it in. The old composite as a guard,
+round 1 − eq on 256 held-out excerpts (`round1/paired/`): -0.014 [-0.024, -0.0004], band, partials and between
+better, nothing worse beyond its interval.
+
+### 15.9 Can a real-time engine use the predictor? (`round2/fit_causal0.log`, `fit_causal2.log`)
+
+The predictor above sees the MIDI 0.6 s ahead; a live engine cannot. On round 2's data, the same net with both branches
+padded on the left only (`error_correct.py fit --causal`; checked: changing later MIDI leaves earlier outputs unchanged):
+
+| predictor sees | held-out share |
+|---|---|
+| +-0.6 s (as above) | 0.066 |
+| the past only | 0.077 |
+| the past and 40 ms ahead (the analysis window's own reach) | 0.083 |
+
+Seeing the future buys nothing; the past-only fit even does better (single fits each, so the differences of ~0.01 may
+be fit-to-fit noise; mine). So a correction for a real-time engine loses nothing measurable by being causal. The
+correction then belongs inside the synth (per-partial gains at the strike, the attack's envelope, the noise bands'
+gains) rather than as a filter on its output, which would add the window's latency (next step, proposed).
+
+### 15.10 The error per note and partial, and at 5 ms (`scripts/error_fine.py`; `runs/physics_revamp/fine/`)
+
+The 20 ms / 1/3-octave grid was a first check; the error's own structure asks for two resolutions (mine): each note's
+partials, tonal and slow, need a long window and little time resolution; the attack needs short windows and coarse
+bands. Round 2's physics on the same 16 h draw (5760 clips, 786776 strikes), two measures:
+- per note and partial (first 48): a 4096-point Blackman-Harris STFT, each partial's power at six knots after the
+  strike (0.085-0.15, -0.35, -0.7, -1.4, -2.8, -5.6 s), over the frames where the note still sounds and the partial
+  is its own;
+- the attack: a 256-point Hann STFT, hop 5 ms, six bands from 200 Hz to 11 kHz.
+
+**The measure's checks.** Synthetic tones (`tests/test_error_fine.py`): a +3 dB partial reads +3.0, a 6 dB/s faster
+decay as expected per knot, the others 0 within 0.1 dB; a partial shared with another sounding key is left out.
+Known changes through the renderer (`fine/check.md`, 64 clips; partial 3 +3 dB, partial 6 6 dB/s faster, partial 10
+of the keys below C4 -4 dB): on isolated notes the measure reads them exactly (+3.00, -4.00; the decay a little under
+6 dB/s times the frame time, the long window's smear); in music the untouched partials read 0.00 dB, but the changed
+ones read less (+2.83, -2.35 at the first knot) when a partial counts as its note's own while no other *sounding* key
+has a partial on its bins: other notes still ringing after their keys are up (dampers, the room) share its frequency.
+Counted as its own only while no other key *present* (until 1 s after its key and the pedal are up) has a partial
+there: +2.98 [+2.79, +3.01], -3.77 [-3.96, -3.41], the decay as on isolated notes over the first three knots; 18 %
+of the readings kept (~1.3 M over 16 h). Requiring the partial to stand over the bins beside it does not help on its
+own (the stray sound is at the same frequency) and with the stricter ownership keeps 6 %; not used.
+
+**What a predictor that sees only the past explains** (`fine/fit.md`; held-out validation + test pieces, 121413
+readings; the error's spread around its mean per knot and partial 4.86 dB rms):
+
+| predictor | share |
+|---|---|
+| causal net on the MIDI (20 ms rolls) read at the strike, with key and velocity | 0.233 |
+| the same read at each knot (also sees what happens after the strike) | 0.235 |
+| the strike net reduced to a level and a decay per partial | 0.201 |
+| the band predictor (round 2, causal; 20 ms, 1/3 octave), at the partial's band | -0.037 |
+| a fixed table per key, partial and knot (no context) | 0.198 |
+| the same per velocity tercile | 0.237 |
+
+So the predictable part per partial is almost all a fixed table per key and velocity; what happens after the strike
+adds nothing; a level and a decay per partial carry most of it; the band predictor sees none of it (per-partial
+deviations alternate within a band and cancel in its power). Is the table real? Its two halves (pieces split in two)
+agree, r = 0.89 over 445 well-sampled (key, partial) cells. The recording's partials sit 2.4 cents (median) from the
+model's (300 clips; 90th percentile 9.3), and the error does not follow how much of their power falls in the region
+(r 0.07): not a tuning artefact. Partials of different keys at the same frequency share little of it (r 0.21), nor do
+neighbouring keys (0.15), and it alternates over a key's partials (neighbours -0.13): each key's own spectrum (its
+hammer's voicing and strike point, mine), not the room or the microphones (`scripts/table_tuning_check.py`, `table_pairs_check.py`, `table_freq_check.py`).
+
+The attack (5 ms, past-only net on 5 ms rolls): share 0.086 of all frames, 0.107 within 100 ms of a strike. Strikes
+of velocity >= 60 are brighter in the recording in their first 5-10 ms: +1.2 dB at 1.6-3.2 kHz, +2.3 at 3.2-6.4 kHz
+(predicted +1.0, +1.9), gone by 10-20 ms: the model's attack lacks a short high-frequency burst (the "dullness at
+the start of notes" heard in 15.7, mine).
+
+### 15.11 The table in the synth (`scripts/partial_table.py`; `load_variant`'s `table=`; `runs/physics_revamp/fine_table/`)
+
+Per key and partial (48), the error as a line in time whose level and slope are linear in the velocity, ridge-fitted
+on the training pieces (ridge 3 readings, chosen on a tenth of them): held-out share 0.215. Levels 1.9 dB rms over
+the cells, decays 1.0 dB/s rms, velocity slopes 2.6 dB rms. Applied at the strike to each note's partial amplitudes and
+decay rates (`pianonn.render.apply_partial_table`; no added latency, no cost per sample); on isolated notes the
+render follows the table within 0.06-0.35 dB rms. Re-rendered on the held-out clips and measured again
+(`partial_table.py compare`): the per-note error's spread 4.88 -> 4.50 dB rms, 0.152 of its variance removed
+(0.085-0.7 s: 5.24 -> 4.72, 4.92 -> 4.45, 4.75 -> 4.44; beyond 2.8 s 4.14 -> 4.28).
+
+### 15.12 The table in music, and back to correcting the render (`fine_table/`, `fine_both*/`, `slap/`)
+
+The table as fitted lowers the loud high partials and raises the quiet ones; in power the cuts win, so after the
+level match the render's highs came out ~1 dB darker at 1.6-6.4 kHz (5 ms bands, held-out clips, at every time
+after a strike), and the old composite worse: table − round2 +0.014 [-0.0003, +0.041] (partials -0.0025, between
++0.0065, onset +0.012). Centring the table per 1/3-octave band in dB left the shift; centring it in power (the
+partials' rendered powers as weights) moved it to +0.9 dB darker at 1.6-3.2 kHz and 0.3 brighter above 6.4 kHz,
+and the per-note error then fell by only 0.087 (4.89 -> 4.68 dB rms). By ear (the owner, `samples/physics_revamp/
+table/`): not good. Dropped.
+
+The attack (`scripts/ring_scan.py`, 600 isolated strikes C4 and up, 1.6-6.4 kHz): at the struck key's partials the
+recording peaks ~16 ms after the strike, the model (board ring-up 16 ms at 2-4 kHz, 16.1 of tone_measures) ~24-32 ms
+and then stays ~1 dB high to ~80 ms; between the partials the two match. A ring-up of 8 ms at 2-4 kHz matches the
+rise (+1.6 vs +1.8 dB at 8 ms; 16 ms: +0.7); the overshoot after it stays. Not applied yet (tested only with the
+table).
+
+Back to the owner's proposal: the predicted error applied to the render. A past-only predictor of the total error per
+band (round 2's 16 h, `error_correct.py fit --causal`): held-out share 0.086. As a time-varying filter on round 2's
+physics (STFT here; the gains come from the MIDI alone and change every 20 ms, so a live engine can apply them with
+a filter bank and no look-ahead, mine): old composite slap − round2 -0.0066 [-0.018, +0.011]: band -0.0016, partials
+-0.0027 better, between +0.0078 worse (a band gain raises the noise between the partials too, as in 15.7). Listening:
+`samples/physics_revamp/slap/` (recording, physics, mean, full).
+
+### 15.13 Correcting per part, and a live filter bank (`error_correct.py`: `GraphicEQ`, `SplitCorrected`; `runs/physics_revamp/split/`)
+
+The band correction's one flaw (15.7, 15.12): a band gain raises the noise between the partials with them. Split
+version: the model's strings (with the sympathetic strings) and its noises (knock, impulse, mechanism noises, the
+floor) rebuilt through the room from its outputs (`SplitCorrected.parts`; on excerpt 3 the noises are 23.6 dB under
+the strings), the strings towards round 2's past-only split predictor's error at the partials, the noises towards
+its error between them, each through `GraphicEQ`: 21 RBJ peaking biquads in series, their gains solved through
+their interaction matrix on band powers (after Valimaki & Liski 2017, cited, who match the centres; near Nyquist the
+band power differs from the centre gain) and refined once, updated every 5 ms from the 20 ms predictions read one
+frame late (frame j's prediction uses the MIDI up to its centre): causal, no look-ahead, the latency the biquads'
+group delay. Checked (`tests/test_graphic_eq.py`): band powers within 0.6 dB of smooth targets of a few dB, flat
+targets pass the audio unchanged (1e-9), white noise's 1/3-octave levels follow the targets within 1 dB.
+
+Old composite, 256 held-out excerpts (`split/paired/`):
+
+| | total re round 2 | between |
+|---|---|---|
+| band correction (15.12) | -0.0066 [-0.018, +0.011] | +0.0078 |
+| split correction | +0.0091 [-0.0054, +0.0206] | +0.0132 |
+| split + 8 ms ring-up at 2-4 kHz | +0.0162 [-0.0015, +0.0335] | +0.0137 |
+
+The split does not mend the between term; it worsens it. The energy the score reads between the partials is
+mostly the strings' own (their spill, decay and reverberation around each partial), not the noises', so steering
+the noises towards it misses (mine). The ring-up's 8 ms adds nothing the old score sees. Listening:
+`samples/physics_revamp/split/` (recording, physics, band correction, split + 8 ms).
+
+The band correction through `GraphicEQ` (`Corrector.apply` mode `live`, `slap/paired/`): +0.0086 [-0.0042, +0.0269]
+re round 2, against -0.0066 [-0.018, +0.011] through the STFT; the difference is mostly the between term (+0.0150
+against +0.0078). The live form is not yet the offline one's equal: its peaking filters' skirts spread each band's
+gain wider than the STFT's interpolation between centres, and it reads the predictions a frame later (mine; not
+separated). Next for it: a filter bank closer to the STFT's shape (narrower or linear-phase crossovers with a few ms
+of latency), checked against the STFT version by the same score.

@@ -3,10 +3,14 @@
     python scripts/error_predict.py render data/maestro24k --model phys=<ckpt>:physics --out <dir> [--hours 8]
     python scripts/error_predict.py fit --out <dir>
 
-``render``: 10 s clips of 2018 (non-overlapping, a random subset of every piece, ``--hours`` in all), rendered by the
+``render``: 10 s clips of 2018 (non-overlapping, a random subset of every piece, ``--hours`` in all, after the draw's
+first ``--skip-hours``: chunks ``data_s<skipped clips>_<i>.npz``, loaded together with the others), rendered by the
 physics (no residual, no per-strike variation, one noise seed), and per 20 ms frame (2048-point Hann, both channels'
 power summed) the level in ``BANDS`` (dB) of the recording and of the render; the recording again with each positive
-control added; the MIDI context per frame (hand features and the piano roll). Writes ``data_<i>.npz`` per chunk.
+control added (unless ``--no-controls``); the MIDI context per frame (hand features and the piano roll); with
+``--split``, each band's power split into that at the sounding keys' partials (the model's partial frequencies, within
+the main lobe of a 4096-point Blackman-Harris window or ~7 cents) and that between them, with the count of between bins. Writes ``data_<i>.npz`` per
+chunk.
 
 ``fit``: the error e = recording − render (dB) per frame and band, the render level matched per piece (energy ratio
 over the piece's other clips); frames where the recording is under its piece's floor in the band (2nd percentile) +
@@ -58,6 +62,50 @@ def band_db(x):
     return 10 * np.log10(np.concatenate(out) + 1e-12).astype(np.float32), (idx + NF / 2) / SR
 
 
+NS = 4096  # the split's window: 4-term Blackman-Harris (sidelobes < -92 dB; a Hann's spill, -31 dB just outside its
+# main lobe, is as loud as the energy between partials), twice the analysis' length so the partial regions stay narrow
+PARTIAL_TOL_BINS = 4.5  # half-width of a partial's region: the main lobe (4 bins of 5.9 Hz) and a little
+PARTIAL_TOL_REL = 0.004  # or ~7 cents, where wider (tuning drift of the high partials)
+
+
+def _blackman_harris(n):
+    a = (0.35875, 0.48829, 0.14128, 0.01168)
+    k = 2 * np.pi * np.arange(n) / n
+    return a[0] - a[1] * np.cos(k) + a[2] * np.cos(2 * k) - a[3] * np.cos(3 * k)
+
+
+def key_partial_masks(freqs):
+    """``[88, bins]`` bool on the split's ``NS``-point grid: the bins within a partial's region of each key (``freqs
+    [88, P]`` Hz, the model's)."""
+    f = np.fft.rfftfreq(NS, 1 / SR)
+    df = f[1]
+    out = np.zeros((freqs.shape[0], len(f)), bool)
+    for k, fk in enumerate(freqs):
+        for x in fk[(fk > 0) & (fk < 0.48 * SR)]:
+            out[k, np.abs(f - x) <= max(PARTIAL_TOL_BINS * df, PARTIAL_TOL_REL * x)] = True
+    return out
+
+
+def band_split_db(x, snd, key_masks):
+    """Per frame (centred as ``band_db``'s) and band, the power at the sounding keys' partials and between them:
+    ``(partial_db, between_db, between_bins)`` ``[F, bands]``. ``snd [F, 88]``: the keys sounding at each frame
+    (``context``'s roll); a bin is a partial's when it lies in the region of a partial of any sounding key."""
+    w = _blackman_harris(NS)
+    idx = np.arange(0, len(x) - NF + 1, HOP) + NF // 2 - NS // 2  # same centres as band_db
+    xp = np.pad(x, ((NS, NS), (0, 0)))
+    f = np.fft.rfftfreq(NS, 1 / SR)
+    M = np.stack([((f >= lo) & (f < hi)).astype(np.float32) for lo, hi in BANDS], 1)  # [bins, bands]
+    km = key_masks.astype(np.float32)
+    pp, bb, nb = [], [], []
+    for s in range(0, len(idx), 256):
+        fr = np.stack([xp[NS + i: NS + i + NS] for i in idx[s: s + 256]])
+        P = (np.abs(np.fft.rfft(fr * w[None, :, None], axis=1)) ** 2).sum(-1)  # [n, bins]
+        pm = ((snd[s: s + 256] > 0).astype(np.float32) @ km) > 0  # [n, bins]
+        pp.append((P * pm) @ M), bb.append((P * ~pm) @ M), nb.append((~pm).astype(np.float32) @ M)
+    to_db = lambda a: 10 * np.log10(np.concatenate(a) + 1e-12).astype(np.float32)
+    return to_db(pp), to_db(bb), np.concatenate(nb).astype(np.uint16)
+
+
 def control_signal(notes, t0, n, rms, level_db):
     """The positive control in the clip starting at ``t0`` (s, piece time): for every note with its onset in
     [t0 - 1, t0 + CLIP], a sine at 2.5 f0 decaying with tau 0.25 s, amplitude 10^(level/20) rms (v / 64)."""
@@ -75,11 +123,11 @@ def control_signal(notes, t0, n, rms, level_db):
     return y
 
 
-def context(notes, sus_t, sus_v, soft_t, soft_v, times):
-    """Per frame (piece times ``times``): the hand features ``[F, H]`` and the rolls ``[F, 88]`` (onset velocity at
-    the onset's frame; velocity while sounding: key held, or released under a sustain pedal down since)."""
+def context(notes, sus_t, sus_v, soft_t, soft_v, times, hop=HOP / SR):
+    """Per frame (piece times ``times``, ``hop`` s apart): the hand features ``[F, H]`` and the rolls ``[F, 88]``
+    (onset velocity at the onset's frame; velocity while sounding: key held, or released under a sustain pedal down
+    since)."""
     F = len(times)
-    hop = HOP / SR
     sus = np.interp(times, sus_t, sus_v) if len(sus_t) else np.zeros(F)
     soft = np.interp(times, soft_t, soft_v) if len(soft_t) else np.zeros(F)
     up = sus_t[np.r_[False, (sus_v[1:] < 64) & (sus_v[:-1] >= 64)]] if len(sus_t) > 1 else np.zeros(0)
@@ -130,22 +178,28 @@ def render(args):
     torch.cuda.set_per_process_memory_fraction(0.6)
     lab, model, _ = load_variant(args.model, device=dev)
     model.strike_on = False  # identical inputs give an identical render
+    if args.split:
+        from pianonn.config import year_to_condition
+
+        key_masks = key_partial_masks(M.partial_table(model, year_to_condition(2018), dev))
     with open(os.path.join(args.data, "index.json")) as f:
         pieces = [p for p in json.load(f) if p["year"] == 2018]
     rng = np.random.default_rng(args.seed)
     slots = [(p, t) for p in pieces for t in np.arange(M.WARMUP + 1.0, p["duration"] - CLIP - 1.0, CLIP)]
-    pick = rng.permutation(len(slots))[: int(args.hours * 3600 / CLIP)]
+    skip = int(args.skip_hours * 3600 / CLIP)  # the same draw continued: clips after the first --skip-hours of it
+    pick = rng.permutation(len(slots))[skip: skip + int(args.hours * 3600 / CLIP)]
     slots = sorted((slots[i] for i in pick), key=lambda s: (s[0]["id"], s[1]))
     print(f"{len(slots)} clips of {CLIP:g} s from {len({s[0]['id'] for s in slots})} pieces", flush=True)
     midi = {}
     for c0 in range(0, len(slots), args.chunk):
-        path = os.path.join(args.out, f"data_{c0 // args.chunk:03d}.npz")
+        path = os.path.join(args.out, f"data_{f's{skip}_' if skip else ''}{c0 // args.chunk:03d}.npz")
         if os.path.exists(path):
             continue
         part = slots[c0: c0 + args.chunk]
         ev = [{"piece": p["id"], "onset": float(t)} for p, t in part]
         clips = M.render_clips(args.data, ev, [(lab, model, False)], model.cfg, dev, pre=0.0, post=CLIP, batch=4)
         rec, ren, ctl, H, ON, SN, clip_id, piece, split, e_rec, e_ren = ([] for _ in range(11))
+        sp = {k: [] for k in ("rec_p", "rec_b", "ren_p", "ren_b", "n_between")}
         for i, (p, t0) in enumerate(part):
             if p["id"] not in midi:
                 with np.load(os.path.join(args.data, p["midi"])) as z:
@@ -156,16 +210,23 @@ def render(args):
             bm, _ = band_db(xm)
             rms = float(np.sqrt(np.mean(xr ** 2)))
             cs = []
-            for lv in CONTROLS:
+            for lv in (CONTROLS if not args.no_controls else ()):
                 y = control_signal(z["notes"], t0, len(xr), rms, lv)
                 cs.append(band_db(xr + y[:, None])[0])
             h, on_r, sn_r = context(z["notes"], z["sustain_t"], z["sustain_v"], z["soft_t"], z["soft_v"], t0 + times)
-            rec.append(br), ren.append(bm), ctl.append(np.stack(cs)), H.append(h), ON.append(on_r), SN.append(sn_r)
+            rec.append(br), ren.append(bm), H.append(h), ON.append(on_r), SN.append(sn_r)
+            if cs:
+                ctl.append(np.stack(cs))
+            if args.split:
+                (rp, rb, nb), (mp, mb, _) = band_split_db(xr, sn_r, key_masks), band_split_db(xm, sn_r, key_masks)
+                sp["rec_p"].append(rp), sp["rec_b"].append(rb), sp["ren_p"].append(mp), sp["ren_b"].append(mb)
+                sp["n_between"].append(nb)
             clip_id.append(np.full(len(times), c0 + i)), piece.append(p["id"]), split.append(p["split"])
             e_rec.append(float(np.sum(xr ** 2))), e_ren.append(float(np.sum(xm ** 2)))
-        np.savez_compressed(path, rec=np.stack(rec), ren=np.stack(ren), ctl=np.stack(ctl), H=np.stack(H),
+        extra = {k: np.stack(v) for k, v in sp.items() if v} | ({"ctl": np.stack(ctl)} if ctl else {})
+        np.savez_compressed(path, rec=np.stack(rec), ren=np.stack(ren), H=np.stack(H),
                             on=np.stack(ON), snd=np.stack(SN), piece=np.array(piece), split=np.array(split),
-                            e_rec=np.array(e_rec), e_ren=np.array(e_ren), t0=np.array([t for _, t in part]))
+                            e_rec=np.array(e_rec), e_ren=np.array(e_ren), t0=np.array([t for _, t in part]), **extra)
         print(f"chunk {c0 // args.chunk}: {c0 + len(part)} / {len(slots)} clips", flush=True)
 
 
@@ -216,6 +277,11 @@ def main():
     ap.add_argument("--model")
     ap.add_argument("--out", required=True)
     ap.add_argument("--hours", type=float, default=8.0)
+    ap.add_argument("--split", action="store_true",
+                    help="also the power at the sounding keys' partials and between them, per frame and band")
+    ap.add_argument("--no-controls", action="store_true", help="skip the positive controls (the recording + a sine)")
+    ap.add_argument("--skip-hours", type=float, default=0.0,
+                    help="render the draw's clips after its first this many hours (more data next to an earlier run's)")
     ap.add_argument("--chunk", type=int, default=128)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--epochs", type=int, default=6)

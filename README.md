@@ -324,6 +324,16 @@ In short, on one year (RTX 3090):
   `shared_board` (one board for both microphones, so the direct sound arrives in phase), `hall_mic_d` (a diffuse hall
   with the right low-frequency coherence) and a coherence training term (`--stereo-weight`). After a 30-min check run
   the image is inside the recordings' range; the per-channel score costs +0.028 [+0.017, +0.045] held-out against main.
+  The physics' error that the MIDI predicts (section 15): ~17 % of the error per 20 ms frame and 1/3-octave band is
+  predictable from the MIDI (a predictor that sees only the past does as well: a live engine loses nothing). A fixed
+  microphone EQ from it (+2 dB above 2 kHz) and three rounds of training the physics towards its own predicted error
+  took the predictable share from 0.118 to 0.066. Per note and partial (15.10) the predictable part is each key's own
+  fixed spectrum (r 0.89 between halves; not tuning, not the room) that band measures cannot see; as a table in the
+  synth it shifted the balance and did not sound right (dropped, 15.12). Applied to the render as a time-varying
+  correction (the owner's proposal), it sounded more real by ear (15.7); its live form is a causal graphic equaliser
+  driven from the MIDI (`error_correct.py`, mode `live`, 15.13); correcting strings and noises separately did not help.
+  Open: the energy between the partials (the band correction raises it), the attack (the model's high partials peak
+  ~8 ms late and stay ~1 dB high to 80 ms; an 8 ms ring-up fixes the rise, not the rest), the sympathetic bank.
 
 The prior is calibrated against the literature (the KTH *Five Lectures on the Acoustics of the Piano*,
 arXiv and Zenodo papers) and against 260 recorded notes of a Steinway B, analysed with the same code as the
