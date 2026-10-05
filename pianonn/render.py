@@ -60,12 +60,13 @@ def load_variant(spec, device="cpu", log=print):
     ``bridge_end_comb=1``); ``mined=<file>`` re-applies per-key B from a ``scripts/mine_notes.py`` file (the tuning
     is left as it is); ``pedal_theta=<CC>`` moves the sustain value at which the dampers lift half-way (0-127,
     within the parameter's range, about 15-91); ``table=<file>`` applies a per-key partial table
-    (``scripts/partial_table.py``, ``apply_partial_table``)."""
+    (``scripts/partial_table.py``, ``apply_partial_table``); ``symp_gain_db=<dB>`` raises the sympathetic bank's
+    gain on every key."""
     label, rest = spec.split("=", 1)
     parts = rest.split(":")
     i = max(j for j, p in enumerate(parts) if p in ("physics", "residual"))
     ckpt, mode = ":".join(parts[:i]), parts[i]
-    overrides, mined, theta, table = {}, None, None, None
+    overrides, mined, theta, table, symp_db = {}, None, None, None, 0.0
     for opt in filter(None, ":".join(parts[i + 1:]).split(",")):
         k, v = opt.split("=", 1)
         if k == "mined":
@@ -74,6 +75,8 @@ def load_variant(spec, device="cpu", log=print):
             theta = float(v)
         elif k == "table":
             table = v
+        elif k == "symp_gain_db":
+            symp_db = float(v)
         else:
             overrides[k] = _parse_value(v)
     model = load_model(ckpt, device=device, **overrides)
@@ -88,6 +91,9 @@ def load_variant(spec, device="cpu", log=print):
             apply_mined_priors(model, json.load(f), log=log, set_cents=False)
     if table:
         apply_partial_table(model, table)
+    if symp_db and hasattr(model, "symp"):
+        with torch.no_grad():
+            model.symp.log_gain.add_(symp_db * math.log(10) / 20)
     return label, model, mode == "residual"
 
 

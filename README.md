@@ -333,7 +333,10 @@ In short, on one year (RTX 3090):
   correction (the owner's proposal), it sounded more real by ear (15.7); its live form is a causal graphic equaliser
   driven from the MIDI (`error_correct.py`, mode `live`, 15.13); correcting strings and noises separately did not help.
   Open: the energy between the partials (the band correction raises it), the attack (the model's high partials peak
-  ~8 ms late and stay ~1 dB high to 80 ms; an 8 ms ring-up fixes the rise, not the rest), the sympathetic bank.
+  ~8 ms late and stay ~1 dB high to 80 ms; an 8 ms ring-up fixes the rise, not the rest). The sympathetic bank
+  (section 16): no measure moves with its level (off to +20 dB), the pedal halo is within 0.5-0.7 dB of the
+  recordings in R3-R5; the one gap (bass, 2.8 dB, 7 pedal-up notes) is between the partials, where a bank driven
+  by the struck partials cannot answer. A knock-driven bank is left for later; next is a VST of the physics as it is.
 
 The prior is calibrated against the literature (the KTH *Five Lectures on the Acoustics of the Piano*,
 arXiv and Zenodo papers) and against 260 recorded notes of a Steinway B, analysed with the same code as the

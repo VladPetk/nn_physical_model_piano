@@ -1266,3 +1266,28 @@ against +0.0078). The live form is not yet the offline one's equal: its peaking 
 gain wider than the STFT's interpolation between centres, and it reads the predictions a frame later (mine; not
 separated). Next for it: a filter bank closer to the STFT's shape (narrower or linear-phase crossovers with a few ms
 of latency), checked against the STFT version by the same score.
+
+## 16. The sympathetic strings (2026-10-05)
+
+The bank (`SympatheticBank`: keys A0-B3, 16 partials under 2.5 kHz, a gain per key, driven by the strings' bridge
+signal less each key's own) was never fitted to a measure that sees it. Before building, where it shows:
+
+**Its level** (`scripts/symp_where.py`, 32 held-out 10 s clips, round 2's physics): its output through the room re
+the whole render, median over frames, 100-600 Hz: -35 to -40 dB with the pedal down, -36 to -42 up (above 1 kHz
+-45 to -100); at +20 dB, -15 to -19 dB. As trained it is inaudible, and it barely depends on the pedal (1-4 dB): a
+damped resonator still passes a broad band of its drive, and the drive is the struck strings' partials, so it answers
+at their frequencies, under them.
+
+**What sees it** (known changes: the bank off, +10, +20 dB on the held-out clips, `runs/physics_revamp/symp/`):
+- per note and partial (15.10's measure), pedal down − up of the level: moved by at most 0.1 (off, +10) and 0.2 dB
+  (+20) (`scripts/symp_pedal_contrast.py`); the recording − model contrast is ±0.2-0.8 dB with signs changing between
+  knots (noise and the populations: pedal-up readings at late knots need the key held);
+- the note bench's E1 (energy between the partials, 100-400 ms, pedal down − up; `symp/bench/report.md`): the same
+  for the bank off, as is and +20 dB (as 16.4 of tone_measures found at +30). Recording / model: R2 +1.9 / -0.9 (n up
+  7 / 9), R3 0.0 / -0.6, R4 -2.1 / -2.6, R5 -1.4 / -2.1.
+
+So no measure here shows a gap the bank, as built, could fill: in R3-R5 the model's pedal contrast is within 0.5-0.7
+dB of the recordings', and the one gap (R2, 2.8 dB, from 7 pedal-up notes) is between the partials, where the bank
+does not answer. The physical candidate for it is the halo: the hammer's broadband knock and attack set every free
+string ringing at its own partials; driving the bank with them added 1.4 dB between the partials in a test (16.4 of
+tone_measures). Not built.
