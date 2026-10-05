@@ -888,3 +888,106 @@ the model now has the phase right and the fine structure shared. Listening: `sam
   board's modes shared with a gain per mode and microphone (the original proposal of 13, now for the board's modes,
   not the strings').
 - The owner's question (13): whether this is what makes notes 27-31 sound unreal is for listening to decide.
+
+The owner, after listening (2026-10-05): the stereo sounds better and the effect is liked; it did not fix the unreal
+tenor notes. Left there; committed and merged into `maestro`.
+
+## 15. Is the physics' error predictable from the MIDI? (2026-10-05)
+
+The question (the owner's): the residual adds little; is there anything systematic left between the physics and the
+recordings, that is, does the error depend on the MIDI in a way that holds on pieces the predictor has not seen? If it
+does, something systematic is missing (a mechanism, a mis-fitted parameter, or the room and microphones as a function of
+pitch or velocity; the signature tells which). If not, a deterministic residual has nothing to learn, and what is
+missing is in the statistics of the sound. A null result means something only against a known change: positive
+controls injected into the recordings.
+
+Set-up (`scripts/error_predict.py`, `runs/physics_revamp/error/`): ~8 h of 2018 (2,880 clips of 10 s, every piece),
+rendered by the stereo-trained physics (`runs/physics_revamp/stereo/train/last.pt`, no residual, no per-strike
+variation). Per 20 ms frame (2048-point Hann, both channels' power summed) and band (30-100 Hz, then 1/3 octaves to
+10.2 kHz): error = recording − render in dB, the render's level matched per piece (energy over the piece's other clips),
+band-frames under the recording's floor + 10 dB left out. Predictors fitted on the training pieces, judged on the
+validation and test pieces, as the share of the error's variance explained around the training mean per band (a constant
+offset per band does not count): P1 main effects of six binned variables (time since the latest onset, its velocity and
+register, the two pedals, notes sounding); P2 an MLP on hand features and the render's band levels; P3 a dilated
+convolutional net on the piano roll, pedals and render bands (about ±0.6 s). Positive controls: every note's decaying
+sine at 2.5 f0 (tau 0.25 s, amplitude prop. to velocity) added to the recording at −15 / −25 / −35 dB re the clip's rms;
+the share of its known change in the error recovered on held-out pieces.
+
+Cost: render and features 36 min for 2,880 clips (physics alone renders at ~70x real time; reading the recordings and
+the features dominate); each fit a few minutes. 1,428,480 frames, 72 % of band-frames over the floor; held-out error
+sd 3.3-5.3 dB per band.
+
+**Results** (held-out share of the error's variance explained, mean over the 21 bands; `report.md` per band, the first
+fit with 6 epochs in `report_v1.md` / `report_v2.md`, this one 15 epochs):
+
+| inputs | predictor | share |
+|---|---|---|
+| MIDI | P1 main effects | 0.027 |
+| MIDI | P2 MLP, hand features | 0.017 (0.043 at 6 epochs: overfits) |
+| MIDI | P3 CNN, piano roll | 0.091 (0.062 at 6 epochs: still rising) |
+| render's band levels | P2 MLP | 0.247 |
+| render, 0.5 s moving average only | P2 MLP | 0.115 |
+| render, fluctuation around it only | P2 MLP | 0.150 |
+| MIDI + render | P2 MLP / P3 CNN | 0.260 / 0.215 |
+
+Reading (mine):
+- **From the MIDI alone about 9 % of the frame-level error is predictable on unseen pieces** (P3; ~1-1.5 dB rms of an
+  error of 3.3-5.3 dB sd), a lower bound since the CNN still improved with training. Not nothing: something systematic
+  is left, most in 100-400 Hz (CNN 0.06-0.15) and 1.6-10 kHz (0.08-0.14). The other 90 % is not predictable from the
+  MIDI by these predictors.
+- **The render's own levels predict much more (25 %), but that is mostly not a missing mechanism.** The error contains
+  the render (e = rec - ren): where the render fluctuates in a way the recording does not follow (its beats, its noise,
+  at 20 ms) a predictor gains by undoing the fluctuation (regression to the mean): the fast part, 15 %. The slow part
+  (0.5 s, 11.5 %) is either a level-dependent mismatch (e.g. the render's dynamic range or its brightness against level
+  wrong; systematic, fixable) or the model's own slow level errors; the two read alike here (a slope test of the error
+  on the render's slow level per band would tell how much the render's level variation exceeds the recording's).
+- **The positive controls show the limit, and a flaw in their measure.** The -15 dB control (2.1 dB rms change in the
+  error) is recovered 39 % by the MIDI-only CNN (53-57 % with the render); the -25 / -35 dB ones (0.95 / 0.37 dB) read
+  near zero or strongly negative, the more so with longer training. The measure subtracts two separately trained
+  networks (on the error with and without the control), and their fit-to-fit difference swamps a change of ~1 dB. So:
+  a MIDI-determined component of ~2 dB rms would be seen (partly); a null for ~1 dB and below is not established by
+  this measure. A better control measure (one network per target, several seeds; or the control's explained share on
+  the controlled target against the clean one's, pooled over seeds) is needed before a small null means anything.
+- The error's mean per band rises from ~0 at 0.3-1.2 kHz to +2.7 ... +4.7 dB above 4 kHz (the recording brighter than
+  the render) and +1.1 ... +1.8 dB under 126 Hz; the floor mask keeps frames where the recording is loud, which biases
+  this mean upward where the recording is near its floor, so it is not read as a finding yet.
+
+### 15.1 Follow-ups on the cached frames (`scripts/error_locate.py`; `locate_recording.md`, `locate_both.md`)
+
+**The mask was biased.** Keeping band-frames where only the recording is over its floor + 10 dB drops frames where the
+recording is low and keeps those where the render is low, which biases the error up where levels are near the floor:
+the first look's big finding, the recording +3 ... +13 dB above the render at 4-8 kHz more than 1 s after the latest
+onset, shrinks to +1.6 ... +2.4 dB with both sides over the threshold, on 0-3 % of frames. What holds under every mask,
+on most frames: in the first 0.5 s after onsets the recording is ~1-2 dB brighter than the render at 1.6-6 kHz (a mean,
+which the variance measures leave out). Everything below is with both sides over the threshold (69 % of band-frames).
+
+**Controls, measured by added explained variance** (held-out; whole-set sums; the MIDI-only CNN over 3 seeds): the
+-15 / -25 / -35 dB controls (2.15 / 0.95 / 0.36 dB rms in the error) are recovered 0.55 [0.53, 0.56] / 0.39 [0.33,
+0.48] / 0.08 [-0.27, 0.46]; main effects 0.10 / 0.06 / -0.01. So a simple MIDI-determined component is seen down to
+~1 dB rms, at about 40-55 % of its size (part of a control's change in dB depends on the recording's own level at the
+frame, which the MIDI does not give); at ~0.4 dB not reliably.
+
+**The error from the MIDI alone: 0.085 [0.081, 0.089]** (CNN; main effects 0.014). Given the controls' recovery, the
+MIDI-determined part of the error is likely larger than 8.5 %, perhaps up to about twice (mine; the controls are one
+simple kind of mechanism, so this is a rough scale, not a correction).
+
+**Where it is** (held-out cell means, actual / predicted): not in the simple breakdowns. By time since the latest onset
+the actual cell means vary by 0.36 dB (sd over cells and bands; prediction agrees r = 0.54), by velocity 0.24 dB (r =
+0.29), by register 0.35 dB (r = 0.53, the CNN overshoots: 0.66). Per key and band (`locate_pitch_both.png`, frames
+0.05-0.5 s after an onset with <= 3 notes sounding) the actual error has key-specific stripes of +-2-4 dB across bands
+(e.g. MIDI 87 at 2 kHz +5 dB), which the CNN partly predicts (r = 0.61 over 1,246 key-band cells): a per-key spectral
+shape that the fitted per-key, per-partial levels miss on held-out pieces. That is a mis-fitted (or under-fitted)
+existing mechanism, the per-key partial levels, more than a missing one (mine).
+
+**Dynamic range** (0.5 s levels within pieces, sd recording / sd render per band): 0.98-1.04 up to 3 kHz (r 0.85-0.97),
+1.04-1.10 above (r 0.81-0.96): the render's level moves as much as the recording's except above 3 kHz, where it moves
+4-10 % less (its brightness varies too little, as per-key brightness did in 13, ~60 % of its range). So the render's
+slow level predicting 11.5 % of the error is mostly the model's own slow level errors (regression to the mean), not a
+dynamic range wrongly scaled.
+
+**Where this leaves the question** (mine): the physics' error is mostly not predictable from the MIDI frame by frame
+(at least 85-90 % not, by these predictors). Of the part that is: per-key spectral shape (partial levels per key) and
+the highs' variation with dynamics and time are the systematic pieces found; both belong to mechanisms the model has
+and fits, with too little per-key freedom or too little range. A deterministic residual could target them (per key
+and partial, or brightness against level), and their size bounds what it can gain: about 1-1.5 dB rms of an error
+of 3.3-5.3 dB.
