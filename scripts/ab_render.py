@@ -5,7 +5,8 @@
 
 Each ``--model`` is ``label=checkpoint:physics|residual``, with ``+symp`` (e.g. ``physics+symp``) to switch the
 sympathetic string bank on. For each excerpt (the same ones as
-``scripts/evaluate.py``: test split, seed 12) it writes the recording and every render, and ``<i>_ab.wav``:
+``scripts/evaluate.py``: test split, seed 12) it writes the recording and every render (each started ``measures.WARMUP``
+s before the excerpt, that lead-in discarded), and ``<i>_ab.wav``:
 the recording, then each model in the given order, with half a second of silence between. Nothing is
 normalised: level is part of what is being judged. With ``--demo``, the MIDI file is rendered by each model too.
 
@@ -27,11 +28,11 @@ import numpy as np  # noqa: E402
 import soundfile as sf  # noqa: E402
 import torch  # noqa: E402
 
+from pianonn import measures as M  # noqa: E402
 from pianonn.config import year_to_condition  # noqa: E402
 from pianonn.data import MaestroSegments, load_midi  # noqa: E402
 from pianonn.losses import highpass  # noqa: E402
-from pianonn.render import load_model, render_notes  # noqa: E402
-from pianonn.train import collate, to_device  # noqa: E402
+from pianonn.render import load_model, load_variant, render_notes  # noqa: E402
 
 
 def describe(ds, item, cfg):
@@ -69,12 +70,16 @@ def main():
         torch.cuda.set_per_process_memory_fraction(0.6)
     os.makedirs(args.out, exist_ok=True)
     specs = []
+    models = {}
     for m in args.model:
         label, rest = m.split("=", 1)
+        if ":physics:" in rest or ":residual:" in rest:  # load_variant options (e.g. table=<file>): its own model
+            _, models[rest], res = load_variant(m, device=dev)
+            specs.append((label, rest, res))
+            continue
         ckpt, mode = rest.rsplit(":", 1)
         mode, *flags = mode.split("+")
         specs.append((label, ckpt + ("+symp" if "symp" in flags else ""), mode == "residual"))
-    models = {}
     for label, key, _ in specs:  # key: the checkpoint, "+symp" with the sympathetic bank switched on
         if key not in models:
             symp = key.endswith("+symp")
@@ -97,14 +102,14 @@ def main():
     manifest = {"sample_rate": sr, "seconds": args.seconds, "split": args.split, "format": ext, "order": order,
                 "models": {label: {"checkpoint": ckpt, "residual": res} for label, ckpt, res in specs}, "excerpts": []}
     for k, (i, item, info) in enumerate(chosen):
-        b = to_device(collate([item]), dev)
-        n = b["audio"].shape[-1]
-        clips = [b["audio"][0]]
-        for label, ckpt, residual in specs:
-            with torch.no_grad():
-                y = models[ckpt](b, n, residual=residual, block_seconds=4.0,
-                                 generator=torch.Generator(device=dev).manual_seed(0))["audio"][0]
-            clips.append(y.clamp(-1, 1))
+        # every model renders from M.WARMUP s before the excerpt, discarded: started at the excerpt's first sample, a
+        # render begins from silence with the earlier notes already sounding, and the room and strings fill in over
+        # ~0.5 s, a loud artefact (docs/physics_revamp.md 15.6; listening files before 2026-10-05 have it)
+        ev = [{"piece": info["piece"], "onset": int(item["start"]) / sr}]
+        rendered = M.render_clips(args.data, ev, [(label, models[ckpt], residual) for label, ckpt, residual in specs],
+                                  cfg, dev, pre=0.0, post=item["audio"].shape[-1] / sr, batch=1)
+        clips = [torch.from_numpy(rendered["recording"][0].T).float()]
+        clips += [torch.from_numpy(rendered[label][0].T).float().clamp(-1, 1) for label, _, _ in specs]
         levels = {}
         for label, c in zip(order, clips):
             sf.write(os.path.join(args.out, f"{k}_{label}.{ext}"), c.T.cpu().numpy(), sr)
