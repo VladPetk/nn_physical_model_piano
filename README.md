@@ -159,6 +159,15 @@ python -m pianonn.train --synthetic --out runs/scratch/synthetic
 python -m pianonn.diagnostics [--ckpt runs/exp1/train/best.pt]
 ```
 
+**The VST** ([`docs/vst.md`](docs/vst.md)): round 2's physics and the causal corrector in C++ (`vst/`), as a VST3
+plugin and a standalone program, every stage checked against the Python model. Build and check:
+
+```bash
+python vst/export_model.py                       # the model -> vst/bundle/piano.bin
+cmake -S vst -B vst/build -G "Visual Studio 17 2022" -A x64 && cmake --build vst/build --config Release --parallel
+sh vst/check/run_all.sh                          # logs in runs/vst/checks/
+```
+
 Outputs go under `runs/` (not in git except its index, [`runs/README.md`](runs/README.md)): one folder per
 experiment, one subfolder per run, each holding its checkpoints, `log.jsonl` (every log line), `train.log` (the
 console, if redirected) and `eval/`. Measurements taken from the recordings go in `runs/measurements/`. Anything
@@ -400,5 +409,10 @@ Phase 6 (`docs/tone_measures.md` 17), the whole note:
 Then: all years (5 above), the residual's read-out and budget, texture.
 
 - [ ] Deferred on measurement: pitch glide (~1.5–3 cents at *ff*), duplex strings. Later: felt model at note-on,
-      Weinreich eigenmodes, evaluation suite (FAD, transcription F1, listening tests), 48 kHz stage, real-time
-      C++/JUCE engine.
+      Weinreich eigenmodes, evaluation suite (FAD, transcription F1, listening tests), 48 kHz stage.
+- [x] The real-time engine (2026-10-05, [`docs/vst.md`](docs/vst.md)): round 2's physics + the causal corrector as a
+      C++ VST3 / standalone (JUCE). Against the Python render: whole output −60 dB (noise off), per-strike physics
+      within 4e-6, corrector 1e-6 dB / −123 dB; 6.4 ms latency (3.9 with a low-latency switch); 11.7x real time on
+      one core in music, 7.1x with three threads in a dense pedalled *ff* test. Knobs include live unison detune,
+      bridge coupling and inharmonicity (the normal modes recomputed in 30 ms). Found on the way: the checkpoints'
+      `physics.harmonic` has drifted in training (docs/vst.md 5). Not yet played by anyone; listening in `samples/vst/`.
