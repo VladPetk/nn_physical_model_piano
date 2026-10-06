@@ -8,7 +8,8 @@ velocities, lengths and pedal carry over directly.
 
 modes: "grid"  onsets exactly on the grid; velocity, length and pedal humanized
        "bar"   every barline on the grid; rubato and micro-timing inside the bar
-       "bars4" every fourth barline (and the given extra anchors) on the grid; phrase rubato
+       "barsN" every N-th barline (and the given extra anchors) on the grid; rubato over N bars
+               (the sweep audio uses bars2, the owner's choice by ear, 2026-10-06)
 """
 import os
 import subprocess
@@ -52,7 +53,7 @@ def _warp(A, TA):
     return W
 
 
-def humanize(fp, notes, tpq, bpm, bars, end_tick, mode="bar", seed=0, extra_anchors=(), temperature=1.0, top_p=0.95):
+def humanize(fp, notes, tpq, bpm, bars, end_tick, mode="bars2", seed=0, extra_anchors=(), temperature=1.0, top_p=0.95):
     """Humanize ``notes`` ([[pitch, start, end, vel]] ticks, on the grid) at ``bpm``.
 
     ``bars``: barline ticks (bar starts), ``end_tick``: the passage's end. Returns ``rows`` (array [N, 5]: pitch,
@@ -90,8 +91,8 @@ def humanize(fp, notes, tpq, bpm, bars, end_tick, mode="bar", seed=0, extra_anch
         A = np.unique(np.concatenate([g_s, bars_ms, [end_ms]]))
     elif mode == "bar":
         A = np.unique(np.concatenate([bars_ms, extra, [end_ms]]))
-    elif mode == "bars4":
-        A = np.unique(np.concatenate([bars_ms[::4], extra, [end_ms]]))
+    elif mode.startswith("bars"):
+        A = np.unique(np.concatenate([bars_ms[::int(mode[4:])], extra, [end_ms]]))
     else:
         raise ValueError(mode)
     W = _warp(A, T(A))
@@ -127,8 +128,9 @@ ENGINE = ("--variation", "1", "--corrector", "1", "--hall", "1")  # as vst/rende
 
 
 def render(rows, pedal, out_wav, rate=1.0, lead=0.2, extra=ENGINE):
-    """Render rows/pedal through the C++ engine (pianorender, live scheduling as the plugin) to a 24 kHz WAV
-    that starts at the passage's time 0 (the engine's lead-in is cut off). ``rate`` speeds playback up."""
+    """Render rows/pedal through the C++ engine (pianorender, live scheduling as the plugin): a 24 kHz signal
+    (written to ``out_wav`` unless None) that starts at the passage's time 0 (the engine's lead-in is cut off).
+    ``rate`` speeds playback up."""
     import soundfile as sf
 
     with tempfile.TemporaryDirectory() as d:
@@ -149,5 +151,6 @@ def render(rows, pedal, out_wav, rate=1.0, lead=0.2, extra=ENGINE):
             raise RuntimeError(r.stderr or r.stdout)
         x, sr = sf.read(wav, always_2d=True)
     x = x[int(round(lead * sr)):]
-    sf.write(out_wav, x.astype(np.float32), sr)
+    if out_wav:
+        sf.write(out_wav, x.astype(np.float32), sr)
     return x, sr
