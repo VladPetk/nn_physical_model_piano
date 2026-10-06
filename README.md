@@ -168,6 +168,8 @@ cmake -S vst -B vst/build -G "Visual Studio 17 2022" -A x64 && cmake --build vst
 sh vst/check/run_all.sh                          # logs in runs/vst/checks/
 ```
 
+**The humanizer** ([`humanize/README.md`](humanize/README.md)): quantized MIDI to a played performance with Pianist Transformer, decoded in C++ on the CPU (about 8 ms per note), optionally with the grid kept as the clock (`humanize/perform.py`), and rendered through the C++ engine.
+
 Outputs go under `runs/` (not in git except its index, [`runs/README.md`](runs/README.md)): one folder per
 experiment, one subfolder per run, each holding its checkpoints, `log.jsonl` (every log line), `train.log` (the
 console, if redirected) and `eval/`. Measurements taken from the recordings go in `runs/measurements/`. Anything

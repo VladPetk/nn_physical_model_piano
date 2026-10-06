@@ -28,3 +28,8 @@ lit/
 vst/external/
 vst/build/
 vst/bundle/
+
+# the humanizer: Pianist Transformer (clone + weights), its environment, the C++ build
+humanize/PianistTransformer/
+humanize/.venv/
+humanize/fastdec/build/
