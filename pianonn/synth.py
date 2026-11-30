@@ -24,6 +24,7 @@ from .config import PianoConfig
 from .dsp import bounded, fft_convolve, frames_to_samples, interp_bands, linear_recurrence, sample_curve, sample_keyed
 from .physics import LOWEST_MIDI, N_KEYS, PianoPhysics, hammer_velocity, key_curve, log_f_bumps
 from .oscbank import RESTRIKE_RAMP, bus_bank, group_weights, osc_bank, partial_group_weights
+from .postnet import PostNet
 from .residual import AwareResidual
 from .room import Room
 
@@ -521,6 +522,7 @@ class NeuralPhysicalPiano(nn.Module):
         self.symp = SympatheticBank(cfg)
         self.noise = NoiseBank(cfg)
         self.room = Room(cfg)
+        self.postnet = PostNet(cfg) if cfg.postnet_channels > 0 else None
         sd = strike_sd_table(cfg)
         self.strike_on = sd is not None
         self.register_buffer("strike_sd", sd if sd is not None else torch.zeros(len(STRIKE_DIMS), N_KEYS), persistent=False)
@@ -1270,6 +1272,9 @@ class NeuralPhysicalPiano(nn.Module):
             audio = fft_convolve(dry, ir).sum(1) if cfg.use_room else dry.sum(1)
         else:
             audio = fft_convolve(dry, ir) if cfg.use_room else dry
+        if residual and self.postnet is not None:  # the fast, local part (postnet.py), before the floor
+            out["pre_postnet"] = audio
+            audio = self.postnet(audio, perf)
         fl = None
         if cfg.use_room and (cfg.use_floor if floor is None else floor):
             fl = self.room.floor_noise(cond, n_samples, generator)

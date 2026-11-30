@@ -21,6 +21,12 @@ foreach(tool pianorender check_strike check_corrector)
   endif()
 endforeach()
 
+# the likelihood model's step (docs/likelihood.md): the CPU benchmark, AVX2 only (the laptop target)
+add_executable(ar_bench tools/ar_bench.cpp)
+target_include_directories(ar_bench PRIVATE ar)
+add_executable(ar_parity tools/ar_parity.cpp)  # the step against PyTorch, and the free-running renderer
+target_include_directories(ar_parity PRIVATE ar)
+
 option(PIANO_PLUGIN "build the JUCE plugin" ON)
 if(PIANO_PLUGIN)
   add_subdirectory(external/JUCE)

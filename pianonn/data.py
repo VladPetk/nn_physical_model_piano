@@ -124,7 +124,7 @@ class MaestroSegments(Dataset):
     """
 
     def __init__(self, root, split, cfg: PianoConfig, segment=2.0, warmup=1.0, lookback=12.0, length=10000,
-                 deterministic=False, years=None, seed=0):
+                 deterministic=False, years=None, seed=0, cond=None):
         with open(os.path.join(root, "index.json")) as f:
             self.pieces = [p for p in json.load(f) if p["split"] == split and (not years or p["year"] in years)]
         if not self.pieces:
@@ -132,6 +132,7 @@ class MaestroSegments(Dataset):
         self.root, self.cfg = root, cfg
         self.segment, self.warmup, self.lookback = segment, warmup, lookback
         self.length, self.deterministic, self.seed = length, deterministic, seed
+        self.cond = cond  # None: each piece's year's condition
         dur = np.array([p["duration"] for p in self.pieces])
         self.weights = dur / dur.sum()
         self._midi = {}
@@ -193,10 +194,97 @@ class MaestroSegments(Dataset):
         t0 = start / sr
         perf = _perf_from_notes(z["notes"], z, t0, n_samples / sr, self.lookback, n_samples // cfg.hop + 2, cfg,
                                 history_frames(self.lookback, cfg))
-        perf["condition"] = torch.tensor(year_to_condition(piece["year"]))
+        perf["condition"] = torch.tensor(year_to_condition(piece["year"]) if self.cond is None else self.cond)
         perf["audio"] = torch.from_numpy(np.ascontiguousarray(audio))
         perf["piece"] = torch.tensor(self.pieces.index(piece))
         perf["start"] = torch.tensor(start)
+        perf["loss_start"] = torch.tensor(int(self.warmup * sr))
+        return perf
+
+
+class PianoteqSegments(Dataset):
+    """Windows of single Pianoteq strikes (``scripts/pianoteq_notes.py``), as ``MaestroSegments`` items.
+
+    Each item is one strike (one note, its pedals held constant over the strike) seen through a window of
+    ``warmup + segment`` s. With probability ``attack_share`` the scored part starts within 0.3 s before the note-on, so
+    the attack is scored often; otherwise the window starts anywhere from before the strike to its end (zeros outside
+    it). ``split``: "train" leaves out the velocities ``hold_out``, "validation" has only them (the ``main`` set).
+    ``sets`` weights the strike sets; ``piece`` is the strike's (set, key) file, ``condition`` is ``cond``."""
+
+    SET_WEIGHTS = {"main": 0.6, "long": 0.1, "pedal": 0.12, "soft": 0.08, "release": 0.1}
+
+    def __init__(self, root, split, cfg: PianoConfig, segment=2.0, warmup=1.0, lookback=12.0, length=10000,
+                 deterministic=False, seed=0, cond=15, hold_out=(50, 90), attack_share=0.35, sets=None):
+        with open(os.path.join(root, "index.json")) as f:
+            rows = json.load(f)
+        if split == "train":
+            rows = [r for r in rows if not (r["set"] == "main" and r["vel"] in hold_out)]
+        else:
+            rows = [r for r in rows if r["set"] == "main" and r["vel"] in hold_out]
+        weights = dict(self.SET_WEIGHTS if sets is None else sets)
+        rows = [r for r in rows if weights.get(r["set"], 0) > 0]
+        if not rows:
+            raise ValueError(f"no strikes for split {split!r} in {root}")
+        self.rows, self.root, self.cfg, self.cond = rows, root, cfg, cond
+        self.segment, self.warmup, self.lookback = segment, warmup, lookback
+        self.length, self.deterministic, self.seed, self.attack_share = length, deterministic, seed, attack_share
+        files = sorted({r["file"] for r in rows})
+        self.pieces = [{"id": f, "year": None} for f in files]
+        self._piece = {f: i for i, f in enumerate(files)}
+        count = {}
+        for r in rows:
+            count[r["set"]] = count.get(r["set"], 0) + 1
+        w = np.array([weights[r["set"]] / count[r["set"]] for r in rows])
+        self.weights = w / w.sum()
+        self._audio = {}
+
+    def __len__(self):
+        return self.length
+
+    def _strike(self, r):
+        import soundfile as sf
+
+        if r["file"] not in self._audio:
+            if len(self._audio) > 64:
+                self._audio.clear()
+            x, _ = sf.read(os.path.join(self.root, r["file"]), dtype="float32", always_2d=True)
+            self._audio[r["file"]] = x.T
+        return self._audio[r["file"]][:, r["start"]:r["start"] + r["length"]]
+
+    def __getitem__(self, i):
+        rng = np.random.default_rng(self.seed * 1_000_003 + i if self.deterministic else None)
+        r = self.rows[rng.choice(len(self.rows), p=self.weights)]
+        sr = self.cfg.sample_rate
+        on = r["note_on"] / sr
+        if rng.random() < self.attack_share:  # the scored part starts 0-0.3 s before the note-on
+            t0 = on - self.warmup - rng.uniform(0.0, 0.3)
+        else:
+            t0 = rng.uniform(-self.warmup, r["length"] / sr - self.warmup - 0.5)
+        return self.item(r, t0)
+
+    def item(self, r, t0):
+        """The window of strike ``r`` whose rendered part (warm-up included) starts at ``t0`` s into the strike."""
+        cfg, sr = self.cfg, self.cfg.sample_rate
+        n_samples = int(round((self.warmup + self.segment) * sr))
+        x = self._strike(r)
+        a = int(round(t0 * sr))
+        audio = np.zeros((cfg.channels, n_samples), np.float32)
+        lo, hi = max(a, 0), min(a + n_samples, x.shape[1])
+        if hi > lo:
+            audio[:, lo - a:hi - a] = x[:cfg.channels, lo:hi]
+        on = r["note_on"] / sr
+        notes = np.array([[r["key"], on, on + r["hold"], r["vel"]]], dtype=np.float64)
+        pedals = {}
+        for name in PEDAL_CCS:
+            v = 127.0 * {"sustain": r.get("sustain", 0.0), "soft": r.get("soft", 0.0)}.get(name, 0.0)
+            pedals[name + "_t"] = np.array([-100.0])
+            pedals[name + "_v"] = np.array([v])
+        perf = _perf_from_notes(notes, pedals, t0, n_samples / sr, self.lookback, n_samples // cfg.hop + 2, cfg,
+                                history_frames(self.lookback, cfg))
+        perf["condition"] = torch.tensor(self.cond)
+        perf["audio"] = torch.from_numpy(audio)
+        perf["piece"] = torch.tensor(self._piece[r["file"]])
+        perf["start"] = torch.tensor(a)
         perf["loss_start"] = torch.tensor(int(self.warmup * sr))
         return perf
 

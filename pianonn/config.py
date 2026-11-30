@@ -117,6 +117,11 @@ class PianoConfig:
     # the aware residual's GRU summary of the MIDI history (12 s) as an input; off: its outputs depend on the sounding
     # notes, their physics and the pedals only (docs/physics_revamp.md 12: can it recognise training passages?)
     res_history: bool = True
+    # a causal sample-rate network on the output (postnet.PostNet; 0 channels = none): dilated causal convolutions with
+    # FiLM from the MIDI one frame late, added to the output with a zero-initialised last layer (part of the residual)
+    postnet_channels: int = 0
+    postnet_layers: int = 9
+    postnet_kernel: int = 3
     checkpoint: bool = True
 
     def to_dict(self):

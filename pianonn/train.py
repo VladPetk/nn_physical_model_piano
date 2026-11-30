@@ -80,7 +80,7 @@ from .losses import (LogMelLoss, MultiResolutionSTFTLoss, OnsetLoss, PianoLoss, 
                      generator_adv_loss, highpass, make_discriminator)
 from .synth import ContextNet, NeuralPhysicalPiano
 
-STAGE2_ONLY = ("context.", "noise.att", "physics.partial_gain", "physics.color")
+STAGE2_ONLY = ("context.", "noise.att", "physics.partial_gain", "physics.color", "postnet.")
 DB_PARAMS = ("physics.gain_db", "physics.cond_gain_db", "physics.cond_vel_slope", "physics.cond_vel_curve", "physics.soft_gain_db",
              "physics.raw_phantom_db", "physics.raw_impulse_db", "physics.raw_impulse_vel", "room.mic_gain_db", "room.mic_eq_db",
              "room.raw_pan",  # the floor and hum (bounded +-3 dB around a measurement) learn at the base rate
@@ -176,7 +176,7 @@ def lr_scale(name, residual=0.5):
         return 20.0
     if name.startswith(CENTS_PARAMS):
         return 5.0
-    if name.startswith("context."):
+    if name.startswith(("context.", "postnet.")):
         return residual
     return 1.0
 
@@ -377,6 +377,15 @@ def main(argv=None):
     ap.add_argument("--data", help="directory produced by scripts/prepare_maestro.py")
     ap.add_argument("--years", type=int, nargs="*", help="only these MAESTRO years")
     ap.add_argument("--synthetic", action="store_true", help="fit a randomly perturbed teacher instead of MAESTRO")
+    ap.add_argument("--pianoteq", help="fit to Pianoteq's isolated notes in this directory (scripts/pianoteq_notes.py) "
+                                       "instead of MAESTRO; needs --init-from and --pianoteq-mined (pianonn/pianoteq.py)")
+    ap.add_argument("--pianoteq-mined", help="scripts/pianoteq_measure.py output: every key's B and tuning (frozen)")
+    ap.add_argument("--pianoteq-cond", type=int, default=15, help="the recording condition given to Pianoteq")
+    ap.add_argument("--pianoteq-from-year", type=int, default=2018, help="its start: a copy of this year's condition")
+    ap.add_argument("--condition", type=int, help="every MAESTRO-layout item gets this recording condition (e.g. 15 for "
+                                                    "scripts/pianoteq_music.py's set); renders are then not level-matched per piece")
+    ap.add_argument("--pianoteq-hold-out", type=int, nargs="*", default=[50, 90],
+                    help="velocities of the main set held out for validation")
     ap.add_argument("--out", default="runs/default")
     ap.add_argument("--resume", help="checkpoint to continue from (model, optimiser, step, stage)")
     ap.add_argument("--init-from", help="start from this checkpoint's weights and model config (a training checkpoint or "
@@ -545,6 +554,14 @@ def main(argv=None):
             load_weights(mode_model, sd, log=lambda *_: None)
             distill_coupled(model, mode_model, year_to_condition(args.years[0]), steps=args.distill_steps, log=log)
             del mode_model
+    if args.pianoteq and not args.resume:
+        from .config import year_to_condition
+        from .pianoteq import prepare
+
+        assert args.init_from and args.pianoteq_mined, "--pianoteq needs --init-from and --pianoteq-mined"
+        with open(args.pianoteq_mined) as f:
+            est = prepare(model, json.load(f), args.pianoteq_cond, year_to_condition(args.pianoteq_from_year), log=log)
+        log("pianoteq set-up", kind="init", **est)
     has_strike = model.strike_on
     model.strike_on = has_strike and args.strike_train
     if has_strike:
@@ -557,15 +574,28 @@ def main(argv=None):
         dataset = SyntheticPerformances(cfg, seconds=seconds, length=args.steps * args.batch)
         teacher = perturb_physics(NeuralPhysicalPiano(cfg), seed=1).to(device).eval()
         val_set = None
+    elif args.pianoteq:
+        from .data import PianoteqSegments
+
+        kw = dict(cond=args.pianoteq_cond, hold_out=tuple(args.pianoteq_hold_out))
+        dataset = PianoteqSegments(args.pianoteq, "train", cfg, args.segment, args.warmup, args.lookback,
+                                   length=args.steps * args.batch, **kw)
+        val_set = PianoteqSegments(args.pianoteq, "validation", cfg, args.segment, args.warmup, args.lookback,
+                                   length=args.val_examples, deterministic=True, seed=1, **kw)
+        dump_set = PianoteqSegments(args.pianoteq, "validation", cfg, args.dump_seconds - args.warmup, args.warmup,
+                                    args.lookback, length=3, deterministic=True, seed=2, attack_share=1.0, **kw)
+        val_train_set = (PianoteqSegments(args.pianoteq, "train", cfg, args.segment, args.warmup, args.lookback,
+                                          length=args.val_train_examples, deterministic=True, seed=1, **kw)
+                         if args.val_train_examples else None)
     else:
         dataset = MaestroSegments(args.data, "train", cfg, args.segment, args.warmup, args.lookback,
-                                  length=args.steps * args.batch, years=args.years)
+                                  length=args.steps * args.batch, years=args.years, cond=args.condition)
         val_set = MaestroSegments(args.data, "validation", cfg, args.segment, args.warmup, args.lookback,
-                                  length=args.val_examples, deterministic=True, years=args.years, seed=1)
+                                  length=args.val_examples, deterministic=True, years=args.years, seed=1, cond=args.condition)
         dump_set = MaestroSegments(args.data, "validation", cfg, args.dump_seconds - args.warmup, args.warmup,
-                                   args.lookback, length=3, deterministic=True, years=args.years, seed=2)
+                                   args.lookback, length=3, deterministic=True, years=args.years, seed=2, cond=args.condition)
         val_train_set = (MaestroSegments(args.data, "train", cfg, args.segment, args.warmup, args.lookback,
-                                         length=args.val_train_examples, deterministic=True, years=args.years, seed=1)
+                                         length=args.val_train_examples, deterministic=True, years=args.years, seed=1, cond=args.condition)
                          if args.val_train_examples else None)
     loader = DataLoader(dataset, batch_size=args.batch, collate_fn=collate, num_workers=args.workers,
                         persistent_workers=args.workers > 0, pin_memory=device.type == "cuda",
@@ -674,7 +704,8 @@ def main(argv=None):
     def score_val(batches, residual):
         """``(total, terms)`` on fixed batches under this run's score."""
         if comp is not None:
-            return validate_composite(model, batches, comp, residual, args.energy, recon)
+            # Pianoteq has no per-piece recording level to discount: its level is part of what is fitted
+            return validate_composite(model, batches, comp, residual, args.energy, recon, level_match=not (args.pianoteq or args.condition is not None))
         return validate(model, batches, recon, residual=residual, old=old_loss, onset=onset_val)
     dump_examples = fixed_batches(dump_set, 3, 1, device) if val_set else None
     if val_batches and not args.resume:
@@ -732,6 +763,9 @@ def main(argv=None):
         return (elapsed() >= args.stage2_at * budget_s) if budget_s else step >= args.stage2_at * n_steps
 
     frozen = tuple(args.freeze) + (("context.", "noise.att") if args.no_residual else ())
+    if args.pianoteq:
+        from .pianoteq import FROZEN as PIANOTEQ_FROZEN
+        frozen = frozen + PIANOTEQ_FROZEN
     set_stage(model, opt, stage, args.stage2_physics_lr, frozen=frozen)
     amp_ctx = lambda: torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_amp)
 

@@ -184,6 +184,48 @@ score) is local. Make renders with `python -m pianonn.render samples/demo.mid ou
 
 ## Status
 
+**2026-11-30, an LPCNet-style vocoder, T3 done** ([`docs/likelihood.md`](docs/likelihood.md) 14-15;
+[`docs/literature_ar.md`](docs/literature_ar.md)): the backward predictor's free running had no level anchor, so the
+design follows LPCNet: band energies per 5 ms frame -> a forward order-16 predictor and the excitation's expected size,
+an 8-bit mu-law softmax over the excitation, a closed loop with noise in training (`pianonn/lpcvoc*.py`,
+`scripts/lpcvoc_train.py`). T1 (quantisation ceiling: noise floor -93 dBFS), T2 (it learns, beyond the scale), T3
+(copy synthesis on all years with true features; `runs/likelihood/t3/`): held-out 6.70 bits vs 7.33 for an oracle that
+knows each frame's excitation size; the free run at the real piano's spectral flatness with LPCNet's sampling
+threshold (about half-way from white without it), no exposure gap, no level error. Training was unstable until
+fixed: an output bias at the marginal (GRU_B saturated without it) and a 25 ms gradient window through the sample
+GRUs (GRU_A's gradient explodes with the lag; cause not known). Next: the owner's listening
+(`samples/likelihood/t3/final/`), then pruning to density 0.1 and T4 (stage 1's predicted features).
+
+**2026-11-28, the likelihood route** ([`docs/likelihood.md`](docs/likelihood.md)): after every distance and critic
+failed (docs/pianoteq.md 1-16), a per-sample autoregressive player trained by likelihood on MAESTRO, strictly
+causal, sized for one core of a typical 2020-25 laptop. E0 (measurements and pipeline) done:
+- CPU budget (AVX2 only, an E-core as the laptop stand-in, paced 64-sample buffers): ~210-270 k multiply-adds per
+  sample in int8; with the computed backward predictor under the means, GRU 512 units at 10 % block density
+  (p99.9 1.23 ms of a 2.67 ms buffer);
+- onset timing: MAESTRO's note-ons fix when a note starts sounding only to ~4 ms (sd, within pieces), so a lag inside
+  2-3 ms leaves ~22-31 % of training notes sounding before their cue (5 % needs ~7 ms); the trade-off is the
+  owner's call (section 8);
+- GPU: ~0.6 M samples/s teacher-forced (one pass over all years ~8 h);
+- pipeline: causal, C++/PyTorch parity (fp32 ~1e-4, int8 ~1 %, int8 costs 0.001 bits); the plain network did not
+  learn (its means need ~1e-4 absolute precision); a computed backward least-squares predictor gives the oracle
+  linear predictor's bits causally, and the network adds to it (5.93 vs 6.01 bits on the overfit passage, most at
+  onsets); **free running fails**: it blows up in every variant with learned mean corrections (section 10); with a
+  revised head (bounded offsets, noisy inputs) it no longer runs away but plays 15-30 dB too quiet with bursts to
+  clipping (section 12) - on models overfit on 30 s.
+Next (the owner's calls): the onset lag (section 8), and whether E1 (one strictly causal model of the budget size on
+all years) runs with the revised head or the closed loop is worked on first.
+
+**2026-11-11, a new route** ([`docs/pianoteq.md`](docs/pianoteq.md)): the goal is a proper real-time player, not a
+model fitted to MAESTRO's takes. Step 1 done: Pianoteq 6.7's Steinway D rendered as 4,908 dry isolated strikes (every
+key, 12 velocities, 3 takes, pedal, una corda, releases), frequencies measured and frozen, and the engine's parameters
+fitted to them (40 min, held-out composite 1.42 -> 0.37). Left: the treble's upper partials (dark, decaying too
+slowly), its knock (+15 dB), and beats about half as deep as Pianoteq's in the middle registers (the unison's modes
+too uneven, not mistuned). Step 2, first check: the engine frozen, the aware residual (slow, per note inside the
+oscillator bank) and a causal sample-rate network after the room (`pianonn/postnet.py`, fast) trained on Pianoteq's
+playing of 2018's MIDI with the composite energy score: 70 % of the score's drop was the draws spreading apart, not
+closeness; on isolated notes the knock and the middle registers' decays got worse. The score, not the networks, is
+the open question (docs/pianoteq.md 7).
+
 The documents:
 - [`docs/tone_measures.md`](docs/tone_measures.md): what a piano note is made of, the measures that follow,
   and what each loss term can see; the note bench, what it found, and phases 3-6 (sections 9-17).
