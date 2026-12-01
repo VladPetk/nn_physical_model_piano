@@ -781,6 +781,8 @@ envelope) is what the design lacks - a direction to reason through, not yet a pr
   engine that is already nearly right, which is the goal itself, so the test assumed the hard part solved.
 - **Question 1** ("does the likelihood make a convincing piano when size is not the limit") is taken as answered by
   Wave2Midi2Wave.
+- **An option for the map:** the predictor grown and corrected by the likelihood from a rough base, instead of
+  required to be right first (`grown_synth.md`, idea only).
 - **The rewrite will be a map of questions and options** with an order. What follows stays as the record of the
   first draft and its /reason review.
 

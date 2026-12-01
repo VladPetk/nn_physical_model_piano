@@ -184,6 +184,36 @@ score) is local. Make renders with `python -m pianonn.render samples/demo.mid ou
 
 ## Status
 
+**2026-12-01, a synth grown by the likelihood** ([`docs/grown_synth.md`](docs/grown_synth.md)): the owner's idea of a
+modal bank as the per-sample predictor, built and taken through five test steps in one night (`pianonn/grown*.py`,
+`pianonn/csrc/grown.c`, `scripts/grown_*.py`, `runs/grown/`), on the CPU but for two small networks. What held: the
+form (exact likelihood, gains from the MIDI alone, 10 ns per mode and sample), and banks for all 88 Pianoteq keys
+that leave 0.04-0.28 bits per sample over a -54 dBFS floor. What did not hold as written: the likelihood chose
+between candidates but a subspace search, a fitted strike prior and an attack noise profile found the structure;
+teacher-forced bits do not show the bank's worth (a 32nd-order backward predictor alone does as well except between
+strikes); and notes played through an innovation go wrong (white noise, a table, a network's samples: later levels
+off by up to 26 dB; a GRU on the innovation predicts 72 % of the bank's leftover bits and free-runs worse than the
+table). With each strike's amplitudes set at the note-on the same modes are a plain modal synth: notes at held-out
+velocities come as close to the takes as two takes are to each other (4.3 against 4.2 dB by the envelope reading,
+median of 13 keys), and passages summed from such notes are 0.9 dB under Pianoteq's level in the median once the soft
+pedal is in the renderer (it lowers Pianoteq's notes by 2.5-3.9 dB; the half-pedal moves the level by 0.2 dB at most),
+and within 1 dB of Pianoteq's own notes rendered one at a time and summed (over each 8 s excerpt; quiet tails past the
+fitted 3 s are up to 9 dB under). MAESTRO was reached with a plain bank only (it takes 1.0 of 6.2 bits where the backward predictor
+takes 3.9). On truly isolated notes the power is at the partials, and eight modes of the note's own per partial leave
+-24 dB (Pianoteq's -42 to -44); what they leave is made by the strike, does not carry on and differs between the
+channels, as a stand-in room with the hall's decay time (about 2 s) does to Pianoteq's notes (-27 to -31 dB,
+depending on a direct-to-reverberant ratio that is not measured). So a bank for a recording needs a room after it.
+First listening (the owner, two passages, blind): the modal notes win clearly; the innovation table and the network carry a noise.
+The table's was a fault of its build (takes with the tests' floor, and innovations shifted by a few samples against the
+filter's gains: a broadband burst at every strike); fixed, its floor reads level with Pianoteq's. Heard again with the
+fix: "the modal and the table versions sound very good", the table with a bit of onset hiss at times. The network's
+noise is larger and not traced by a run (`docs/grown_synth.md` 14.6).
+Next: the modal version carried over to MAESTRO, fitted from the music with a hall after it. The plan and the spec of
+its first stage (the known answer on Pianoteq's renders of six 2018 pieces) are `docs/grown_synth.md` 15; not built.
+To hear, without the tests' noise floor: `samples/grown_notes_clean/index.html` (single notes),
+`samples/grown_passages_clean/index.html` (passages from the MIDI alone), `samples/grown_step4d/` (isolated MAESTRO
+notes, their modal part and the rest).
+
 **2026-11-30, an LPCNet-style vocoder, T3 done** ([`docs/likelihood.md`](docs/likelihood.md) 14-15;
 [`docs/literature_ar.md`](docs/literature_ar.md)): the backward predictor's free running had no level anchor, so the
 design follows LPCNet: band energies per 5 ms frame -> a forward order-16 predictor and the excitation's expected size,
