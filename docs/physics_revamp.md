@@ -1,5 +1,9 @@
 # Physics revamp: the design (2026-10-03, branch `physics_revamp`)
 
+*A record (2026-10-03 to 10-05), not a plan: the status lives in `docs/state.md`. Still used: 0-1 (the coupled
+unison), 12.2 (beats), 13 (re-strike phase, una corda, the channels' coherence), 16 (the sympathetic bank); the VST
+(`docs/vst.md`) is built on its round-2 physics.*
+
 The owner's question: is the physics complete and right, and should its parts interact? A review of the code, three
 literature reviews (two blind, one of the classics; notes in `scratch/lit_review/`, the owner's PDFs in `lit/`, not in
 git) and the measured gaps of phases 3-6 led to seven builds, all agreed on 2026-10-03. This is their design: the
@@ -26,7 +30,7 @@ note, panned by a gain and sent through one body filter per microphone. Against 
   in-plane mobility exceeds its normal mobility by >= 10 dB above 1 kHz, and in C5-C6 the in-plane signal carried "an
   essential ingredient" of the tone that no shaping of the normal signal reproduced (Conklin 1996 II, his listening).
   Phantom partials reach the bridge in-plane, 34 dB above their normal component (Conklin 1999). The model has one path.
-  The critic's easiest tell is the side signal L - R (AUC 1.00, `docs/composite_score.md` 12).
+  The critic's easiest tell is the side signal L - R (AUC 1.00, `docs/composite_score.md` 12; removed, git 8dffca3).
 - **The admittance per key** is smooth above ~1 kHz (+-5 dB) and modal below; the strings halve its range below 200 Hz
   (Conklin II, 2.74 m grand). A board mode near a partial switches it between spring-like and mass-like loading and
   shifts its frequency (a C1 fundamental 8 cents off the B law, Conklin 1996 III). Higher mobility: louder and shorter
@@ -171,7 +175,7 @@ probe (section 10) reads which ones the loss consistently pushes.
 
 ## 8. Engine and speed
 
-Measured today (read, `docs/speed.md`): 1.0 s per training step, ~1.1e9 oscillator-samples per batch of 8 x 3 s; the
+Measured today (read, `docs/speed.md`, removed, git 8dffca3): 1.0 s per training step, ~1.1e9 oscillator-samples per batch of 8 x 3 s; the
 string bank is roughly a third of the step (render + backward). Per oscillator and sample the fused kernel does one
 `__sincosf`, one `__expf` and a multiply-add; the phase is float64 once per tile.
 

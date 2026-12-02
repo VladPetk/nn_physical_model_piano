@@ -13,11 +13,9 @@ trained by maximum likelihood minimises KL(data || model) directly, with no dist
 significantly different from the recordings in a pairwise test (20 s clips, 640 ratings, ~32 per pair: low power);
 its causality was not reported, and it is far too large for a CPU.
 
-The plan: **E0** measurements (this document), **E1** one strictly causal model of the size E0a allows, trained on
-all MAESTRO years with a year label, judged by held-out likelihood and the owner's blind listening (the 12 bench
-excerpts, long pedalled passages, bass notes); **E2** a large GPU teacher only if E1 fails (too small vs wrong
-approach); **E3** shrinking (sparsity, int8, bunching; no parallel-flow distillation: it needed spectral distances;
-no subscale: it needs future conditioning); **E4** the C++ streaming port, timed on a real laptop.
+*A record of the route of 2026-11-28 to 11-30, not a plan: the status lives in `docs/state.md`. Still used: 7 (the
+CPU budget), 8 (onset timing), 13 (why free running fails), 15 ("Who judges what"), 16.3 (the modal predictor),
+16.5 (the loss screen), 17 (teacher cost). The E1-E4 plan and section 16's strategy were not carried out.*
 
 ## 1. The model (pianonn/armodel.py, vst/ar/ArModel.h)
 

@@ -1,10 +1,9 @@
 # Piano tone: constituents, measures and losses
 
-A design for round 3: derive what we measure, and what we train on, from what a piano note is made of. Sections
-0–8 are the design; sections 9–11 report what has been built, how each measure was validated and what it found
-(status 2026-09-30). The physics it points to is in 10.4, revised in 11.4; section 12 is phase 3: its order and its
-steps so far (per-key B, the strike comb's sign; the body's Q and the hall); section 13 the learned residual and its ceiling; section 14 phase 4 (the attack in three parts, a gain per piece, the
-whole-excerpt level term, a cheap sympathetic bank); section 15 isolated tenor notes partial by partial; section 16 the plan of phase 5.
+*A record of the engine's measures and phases 3-6 (2026-09-30 to 10-02), not a plan: the status lives in
+`docs/state.md`. Still used for MAESTRO: 2 (how many notes are clear in music), 6 and 10 (hall T60, dampers), 16
+(onset timing, released notes under part pedal). Runs under `runs/phase3-5`, `round2`, `residual`, `survey` were
+deleted on 2026-10-03; `docs/reviews/` and `docs/composite_score.md` are in git at 8dffca3.*
 
 ## 0. Why
 

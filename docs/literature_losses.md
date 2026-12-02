@@ -44,5 +44,5 @@ of DDSP-Piano (paywalled); the weight of DDSP-Piano's log term was lost in the t
 - MIDI-DDSP's split is the one that maps onto this project's problem: the per-take part is explained by values read
   from the take, so the audio comparison is against an explained take, and the context predictor learns those values
   by regression on them, not through the audio (review 6, 5.2 "explain the take, then compare").
-- DDSP-Piano, the closest system to this one, saw what `docs/composite_score.md` 11-12 saw: a context network trained
+- DDSP-Piano, the closest system to this one, saw what `docs/composite_score.md` (removed; git 8dffca3) 11-12 saw: a context network trained
   against single takes with a spectral loss adds nothing significant.

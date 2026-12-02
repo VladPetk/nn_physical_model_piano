@@ -1,5 +1,8 @@
 # Sample-level autoregressive audio synthesis: what the literature does (2026-11-29)
 
+*Sections 1-2 hold. Sections 3-4 compare and question the E0 design of 2026-11-28, since dropped; the status lives in
+`docs/state.md`.*
+
 Read in full text by four literature agents (Sonnet), notes with quotes and section numbers in `scratch/lit_ar/`
 (`wavernn.md`, `lpcnet.md`, `wavenet_mol.md`, `midi_conditioned.md`; texts in `scratch/lit_ar/pdf/`,
 `scratch/e1fix/pdf/` - there `fftnet.txt` is a different paper, arXiv 1904.04472; FFTNet is `fft.txt`). The quotes

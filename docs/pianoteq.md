@@ -1,5 +1,9 @@
 # Pianoteq as a reference piano (2026-11-11)
 
+*A record of the route of 2026-11-11, not a plan: the status lives in `docs/state.md`. Still used: 2 (the note set
+and how it was rendered), 3 (frequencies), 10 (critics), 11 (Piano-SSM), 12 (the oscillator ceiling), 15 (the
+bench), 16 (music coverage). The three-step route of section 1 was dropped.*
+
 ## 1. Why
 
 The goal is now a proper real-time player: causal, a few ms of latency, on a CPU, good by ear over the whole playing

@@ -1,5 +1,9 @@
 # Physical parameters: requirements (v5)
 
+*The prior of the September engine (`docs/engine.md`), a record: the status lives in `docs/state.md`, and the plans
+below to refit on MAESTRO were not carried out. Still a reference: the per-key string tables (1-2) and the damper and
+pedal priors (4), each with its source.*
+
 v5 adds what review 3 found missing for loud, pedalled music and for fitting real recordings
 (details and status in `plan_phase0_1.md` (removed; git `7568049`)); section 8 lists the new rows. The Iowa
 values below are unchanged: from now on the values are refitted on MAESTRO, per year where the

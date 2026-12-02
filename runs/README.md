@@ -26,7 +26,9 @@ mkdir -p runs/exp1/train && python -m pianonn.train ... --out runs/exp1/train > 
 Cleaned up on 2026-10-03: the runs of rounds 1-2, phases 3-5, the residual's and the composite's smoke runs and the
 GAN runs after `loss_compare` were deleted; their results are in the docs (`docs/tone_measures.md`, review 6,
 `docs/composite_score.md`) and the index rows in this file's git history. Throwaway runs go in `scratch/` at the repo
-root, not here.
+root, not here. Docs cited below that were removed on 2026-12-02 (`docs/from_music.md`, `docs/composite_score.md`,
+`docs/speed.md`, review 6, the training spec drafts) are in git at commit `8dffca3`; the status lives in
+`docs/state.md`.
 
 
 | folder | what | reported in |

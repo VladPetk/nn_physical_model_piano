@@ -9,61 +9,10 @@ real past. That structure is the modal predictor of `likelihood.md` 16.3. What i
 corrects and extends it, so the engine no longer has to be nearly right before the network starts. That precondition
 is why Phase A was withdrawn (16, "Under revision"). Labels: read / cited / mine / run, as elsewhere.
 
-**Status (2026-12-01; section 13 has the long version, 14 what came after the steps).** Sections 1-5 are the idea as
-first written. In one night the filter, the fits, five test steps and a first look at the phase after were built
-and run (CPU; two small networks on the GPU). By ear so far (the owner, two passages, blind, on pages without the
-tests' noise floor): the modal notes win clearly, and the two innovation-driven versions carry a noise of their own.
-The table's was mine: its takes carried the tests' floor, and their innovations were shifted by a few samples
-against the filter's gains, which makes a broadband burst at every strike. Fixed, its floor reads level with
-Pianoteq's, and heard again: "the modal and the table versions sound very good", the table with a bit of onset hiss
-at times (excerpt 7). The network's noise is larger and not traced by a run (14.6). **Next: the modal version on
-MAESTRO, fitted from the music with a hall after it; section 15 is the plan and the spec of its first stage. Steps
-A-C of it are built and run (15.8, reviewed in 15.9): the fit is exact and fast enough (90 s for 141 s of music),
-and read on each partial's energy both known answers pass, with a flat prior as well (within about 1 dB of the
-isolated takes; u* 0.15). Step C fails: the spec's source rule leaves 105 sources in 67 min, two thirds of the
-passages' notes are fallbacks, and those passages put +1 to +9 dB of sound between the peaks. Page 1 was not made
-public. Open: how a note table and the attack residual are to come from the fits. The route after that, talked
-through with the owner the same day: nothing cut out of the music, each key's pattern from quantities that add up
-across notes; the plan is `docs/from_music.md` (proposed, not agreed; 15.10 has the lab reading it starts from).
-It was reviewed and first run the same evening (`scripts/grown_stats.py`, `runs/grown/stats/`; its sections 2.2, 5
-and 6): a partial's energy over time comes out of the music by key, velocity and pedal, and so does what the open
-strings do under the pedal, which changes a struck note's own partials by whole dB in both directions and is not an
-added sound; the modes inside a partial and the spread between strikes do not come out.**
-- **The form holds.** A modal bank as the predictor, with gains set by the MIDI alone, has an exact likelihood and
-  costs 10 ns per mode and sample (section 7).
-- **On Pianoteq it reaches the noise between strikes.** Grown banks for all 88 keys leave 0.04-0.28 bits per sample
-  over a -54 dBFS floor (median 0.09); in sparse music 0.02-0.17, in a dense passage 1.47 of 3.29 (9, 10).
-- **The likelihood did not find the structure.** A subspace search, a strike prior fitted by EM and an attack noise
-  profile did. The likelihood chose between candidates, and its gradient recovered a hidden tuning per key from
-  music (8-10).
-- **Teacher-forced bits do not show what the bank is for.** A 32nd-order backward predictor alone does as well
-  except between strikes; on top of it the bank adds 0.05-0.2 bits (11).
-- **Played through an innovation the notes go wrong; with the amplitudes set at the strike they do not.** White
-  noise, a table, the take's own innovation for 0.5 s and a network's samples all leave the later level off, by up
-  to 26 dB. None of these sees the modes' states, and a source that does was not tried. With each strike's
-  amplitudes set at the note-on the same modes follow a take to 0.1-0.6 dB over the fitted 3 s, and notes at
-  held-out velocities come as close to the takes as two takes are to each other (4.3 against 4.2 dB by the envelope
-  reading, median of 13 keys). Passages summed from such notes are 0.9 dB under Pianoteq's level in the median
-  (-3.8 to +0.4 dB over 12 excerpts) once the soft pedal, which lowers Pianoteq's notes by 2.5-3.9 dB, is in the
-  renderer. Against Pianoteq's own notes rendered one at a time and summed they are within 1 dB over every excerpt
-  (within 1 dB in 82 % of single seconds; quiet tails past the fitted 3 s are up to 9 dB under);
-  the rest is what a passage has over the sum of its notes, in Pianoteq too: 0.6 dB in the median, 1.9 and 2.9 dB
-  on two excerpts. What in Pianoteq does it was not found: a controlled pair of keys shows no excess once its
-  random states are averaged (9, 12, 14).
-- **A network on the innovation predicts well and plays badly.** A small GRU takes 72 % of the bits the bank leaves
-  in a note's first second; its free runs read 7.3 dB and are 2.7 dB too loud (14.4).
-- **MAESTRO**: reached with a plain bank only, which takes 1.0 of 6.2 bits where the backward predictor takes 3.9.
-  Two of my readings of the rest are withdrawn: "broadband", and then "more than eight modes per partial". On truly
-  isolated notes the power is at the partials (98-99 % within 12 Hz), and eight modes of the note's own leave
-  -24 dB (Pianoteq's -42 to -44). That leftover is made by the strike, does not carry on, and differs between the
-  two channels. A stand-in room with the hall's decay time (about 2 s) does the same to Pianoteq's notes, at -27 to
-  -31 dB depending on a direct-to-reverberant ratio that is not measured. No grown bank exists for MAESTRO; one
-  would need a room after it (11).
-- **To hear** (without the test's noise floor, which the owner found too loud to judge through; one gain per
-  comparison): `samples/grown_passages_clean/index.html` (passages from the MIDI alone against Pianoteq),
-  `samples/grown_notes_clean/index.html` (single notes: another take, the modal note, a sampler's layer) and
-  `samples/grown_step4d/` (isolated MAESTRO notes, their modal part and the rest). The first pages, with the
-  -54 dBFS floor: `samples/grown_passages/`, `samples/grown_step2/blind_n54/`.
+*A record of the modal synth (2026-11-30 to 12-02), not a plan: the status lives in `docs/state.md`. Still used:
+7 (the filter), 9-10 (banks from single notes), 11 (what modes leave of MAESTRO notes), 14.1-14.3 (the player),
+15.10 (the interaction lab). 15.1-15.9 fit every strike's amplitudes from music: set aside by the direction.
+`docs/from_music.md`, cited below, is in git at 8dffca3.*
 
 ## 1. The form it has to take
 

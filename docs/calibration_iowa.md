@@ -7,7 +7,8 @@
 - 260 isolated notes at pp, mf and ff, each left to ring for 10–54 s.
 - Two Neumann KM 84 microphones 8" above the bass and treble strings; 16-bit / 44.1 kHz stereo; a non-anechoic
   room.
-- Source: `https://theremin.music.uiowa.edu/MISpiano.html`, free to use. Stored in `data/iowa/`, not committed.
+- Source: `https://theremin.music.uiowa.edu/MISpiano.html`, free to use. Was stored in `data/iowa/`, not committed; neither it nor
+  `data/iowa_partials.json` is on disk as of 2026-12-02.
 
 What the data can and cannot tell us:
 - Good for string physics: inharmonicity, tuning, how notes decay over time, spectra, and how the spectrum changes
