@@ -19,18 +19,26 @@ recording (the reset of 2026-11-11).
 
 ## 2. The direction (the owner, 2026-12-02)
 
-- **Each key's own content comes from single notes**: its modes, strike pattern and attack. Pianoteq's takes are
-  allowed ("we can also always employ Pianoteq for a warm start"); a real piano's recorded notes were proposed and the
-  owner is open ("we can get a lot from just the individual notes").
-- **Music is for context and interactions**: open strings and coupling, re-strikes, the pedals, dampers. That part
-  is large, partly nonlinear and partly random given the MIDI; it is "by no means a 'few numbers' thing" (the owner).
-  What is known about it: `docs/interactions.md`.
+- **The target is MAESTRO's recorded Yamaha**: "if we get 95% close to the sound of the recorded Yamaha from the
+  MAESTRO dataset, that's amazing" (the owner).
+- **Each key's content starts from single notes** (the scaffold): its modes, strike pattern and attack. Pianoteq's
+  takes are allowed ("we can also always employ Pianoteq for a warm start"); a real piano's recorded notes were
+  proposed and the owner is open ("we can get a lot from just the individual notes").
+- **The music does two things at once**: it adapts the scaffold's per-key numbers to the target piano and teaches
+  context ("isn't it a bit of a false dichotomy ... Why can't it be both?", the owner). The scaffold's inner
+  structure stays piano A's; of its unison beating: "that is completely fine" (the owner).
+- **Context and interactions**: open strings and coupling, re-strikes, the pedals, dampers. That part is large,
+  partly nonlinear and partly random given the MIDI; it is "by no means a 'few numbers' thing" (the owner). What is
+  known about it: `docs/interactions.md`.
 - **The grown synth**, trained on music by its own likelihood, is aimed at that part: seed it with the single-note
   scaffold, "go wide and then see what the gradient rewards, instead of trying to design one right path a priori"
   (the owner).
-- **Ruled out**: notes cut out of music, by rule or by weight (MAESTRO's "isolated" notes are not isolated); fitting
-  a key's inner structure backwards from polyphonic music (the owner said so repeatedly; every attempt stalled, 3
-  below); a Wave2Midi2Wave-class model trained for dozens of GPU hours (the owner; 3).
+- **Ruled out**: notes cut out of music, by rule or by weight (MAESTRO's "isolated" notes are not isolated);
+  building a key's inner structure from polyphonic music (the owner said so repeatedly; every attempt stalled, 3
+  below; adapting the scaffold's numbers is not that); a Wave2Midi2Wave-class model trained for dozens of GPU hours
+  (the owner; 3).
+- **The plan**: `docs/two_stage_plan.md` (2026-12-02; nothing of it built yet; four of its assumptions checked
+  before building, its 4.0).
 
 ## 3. What holds
 

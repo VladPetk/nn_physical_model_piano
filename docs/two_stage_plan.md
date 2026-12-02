@@ -1,0 +1,474 @@
+# The two-stage plan: the MAESTRO player from a single-note scaffold (2026-12-02)
+
+This is the plan for the player the direction asks for (`docs/state.md` 2).
+- **Stage 1** is the scaffold: each key's content, taken from single notes. It exists for Pianoteq's Steinway D.
+- **Stage 2** is the music. It adapts the scaffold to MAESTRO's Yamaha and teaches context at the same time.
+
+The steps in 4 are stage 2's. Status stays in `docs/state.md`; each step's results are written under the step here.
+
+Labels:
+- **owner**: quoted;
+- **cited**: file and section;
+- **run**: measured here;
+- **decision**: mine, with its reason; the owner may overrule any of them;
+- **untested**: an assumption the plan rests on. All are collected in 6.
+
+## 1. Aim and frame
+
+- **The target**: "if we get 95% close to the sound of the recorded Yamaha from the MAESTRO dataset, that's amazing"
+  (owner). The recording includes the hall and the microphones, so the player has to make them too. They are its
+  last stage and can be switched off (decision: my reading of the quote).
+- **Real time**: the player runs on one laptop core with a few ms of lag (owner, `state.md` 1). This plan builds and
+  trains the model; the real-time port comes after it (7).
+- **The scaffold** is Pianoteq's takes, as built (`runs/grown/step3/bank_n54`, `runs/grown/modal/table_n54`): "we
+  can also always employ Pianoteq for a warm start" (owner). A real piano's notes stay an option (`state.md` 4).
+- **Both at once**: the music adapts the scaffold's numbers and teaches context together. "isn't it a bit of a false
+  dichotomy ... Why can't it be both?" (owner). The owner, on the risk of confounding the two: "it's only confounding
+  if you don't take the pedal context into account". So no training on MAESTRO runs without the context parts.
+- **Piano A's inner structure stays.** Of its unison beating: "that is completely fine" (owner).
+- **Context is "by no means a 'few numbers' thing"** (owner, `state.md` 2).
+- **Go wide**: "go wide and then see what the gradient rewards, instead of trying to design one right path a priori"
+  (owner). Held to in two ways:
+  - nothing is left out of the model because of a reason it was never tested on. A candidate goes in, and a known
+    answer shows whether it takes up what it should not;
+  - in a part's form, physics adds the structure that is known; it does not remove freedom the data might need.
+- **Ruled out** (`state.md` 2):
+  - MAESTRO notes that look isolated, whether picked by rule or by weight;
+  - building a key's inner structure from music;
+  - a Wave2Midi2Wave-class model.
+- **The owner's answers of 2026-12-02**:
+  - which MAESTRO year "doesn't matter";
+  - stereo;
+  - which pieces are held out is "irrelevant";
+  - the technical choices are not the owner's ("It's not a taste-dependent thing"; "How is that my decision?").
+    Each one is marked below as a decision, with its reason.
+- **Bits train; free-run readings are alarms; the ear ranks finished players, blind and does not diagnose**
+  (`state.md` 1).
+- **2018 first** (decision). Its 93 pieces (27.5 h) also exist as Pianoteq renders of the same MIDI, with the
+  resonance on and off (`state.md` 5), so every known answer in 4 uses the same music. The hall's T60 was measured
+  on 2018 too (`tone_measures.md` 10, the 2018 bench).
+- **A session is a competition round**, and round 1 comes first (decision; run, 4.0). 2018 is three rounds:
+  - R1: 74 pieces, 18.9 h;
+  - R2: the Schubert sonatas, 12 pieces, 6.7 h;
+  - R3: 7 pieces, 1.8 h.
+
+  The tuning differs between rounds. Round 3's partials stretch differently, which looks like another instrument
+  or setup. The hall's decay is alike in all three.
+
+## 2. The model
+
+One model of each microphone's signal given the MIDI (decision):
+
+    y_c(t) = sum_r (h_cr * x_r)(t) + e_c(t),    c in {left, right}
+
+- **x_r** is the strings' sound of register r, a group of keys at one place on the bridge. It holds every strike's
+  modes, the open strings' modes and the attacks.
+- **h_cr** is the path from register r to microphone c.
+- **e_c** is the residual.
+
+The strings vibrate once, so both microphones share every amplitude. Every part is linear in its amplitudes, except
+four: the dampers' law, the coupling's normal modes, the onset offsets, and the residual's heavy tails.
+
+**Per key** (the scaffold: set by the key alone)
+- **What it has** (`grown_synth.md` 9, 14.3, 15.2):
+  - modes (frequency and rate) in one cluster per partial: a median of 4 per partial and 53 per key;
+  - a strike prior per cluster, as a function of velocity and soft pedal;
+  - an attack residual per recorded strike.
+- **The rule for what adapts** (decision). Every number in which pianos differ audibly adapts, with a prior that
+  pulls it toward piano A's value.
+  - Each prior's width is learned per kind of number, by the evidence. Where the music carries nothing about a
+    number, the prior keeps it in place.
+  - The danger is a number that takes up another part's sound, for example a key's decay taking the hall's tail.
+    That danger is checked on known answers (step 1).
+  - A key's numbers making up for piano A's inner structure as best they can is the fit doing its job.
+  - Only the inner structure is kept fixed, by the owner's rule.
+- **What adapts**:
+  - **Each partial's frequency**: a tuning offset per key and session, plus one offset per piece for its overall
+    pitch; an inharmonicity per key and session; and a shift per partial, pulled toward that law. A cluster's modes
+    move together. The player uses the session's tuning.
+    - Run (4.0): pieces of one round share each key's tuning within the measure's noise (profiles 1.4-1.5 cents rms
+      apart, noise 1.3), while their overall pitch moves by up to 2 cents.
+    - In the middle the Yamaha sits within about 2 cents of Pianoteq's partials up to the eighth. In the bass it is
+      up to +8 cents off, and at the top up to -12.
+  - **Each partial's decay**: one factor per cluster, which scales its modes' rates together.
+  - **The strike prior's power per partial against velocity and soft pedal**, refitted from the solved amplitudes by
+    EM (`grown_synth.md` 9).
+  - **The attack residual**: a gain per band per key on piano A's waveform.
+- **What the record already says** (all on Pianoteq, with the right scaffold, no hall and exact timing):
+  - **Tuning.** A hidden ±3 cents per key came back from 12 s of music to 0.21 cents in the median, for 23 keys
+    struck at least once (`grown_synth.md` 10).
+  - **Decay.** A partial's energy over time comes out of music within about 1 dB of the takes (`state.md` 3).
+  - **Strike levels.** Partial energies come out of music within about 1 dB without a fitted prior (15.9).
+  - **Attack.** One strike in music cannot give an attack (15.9).
+- **Stays piano A's**:
+  - the number of modes per partial;
+  - their spacing and rate ratios within a partial;
+  - the prior's pattern within a partial;
+  - the attack's waveform.
+
+  This is the owner's rule. Also, a partial's inner modes fitted to music failed at 3 of 4 keys (`from_music.md` 9.8
+  at 8dffca3).
+- **Partials the scaffold lacks** are not added from music. Examples: weak ones under Pianoteq's -54 dBFS fitting
+  floor, phantom partials, and the top keys, whose banks hold 1-6 modes (`grown_synth.md` 14.2). They stay in the
+  residual and are not played. Adding one would be building structure from music, which is the owner's call (Q1).
+
+**Per session** (one recording setup: a competition round, 1 and 4.0)
+- **The path h_cr**: per microphone and register, a response 3 s long, in eight registers of 11 keys (decision).
+  Reasons:
+  - the hall's T60 is 2.3 s at 250 Hz, 1.75 s at 1 kHz and 1.5 s at 4 kHz (`tone_measures.md` 10);
+  - a hall-like response explains the kind, and a good part of the size, of what modes leave of a MAESTRO note
+    (`grown_synth.md` 11, step 4d);
+  - a hall given by a few numbers per band leaves its waveform in the residual (15.10).
+- **A gain per piece and microphone**, with a prior toward one (decision). It is cheaper to have than to test
+  whether MAESTRO's levels moved between pieces (U7).
+- **Per key and partial, a departure of the right microphone's gain from what the register's response gives**,
+  pulled toward none. MAESTRO's two channels are less alike than any model's: coherence 0.55-0.59 at 0.5-4 kHz
+  (`interactions.md` 3).
+- **The gauges are fixed** (decision). The path's direct part has a set energy per register, and the right
+  microphone's departures have a mean of zero over the keys. Otherwise a gain can move between the path, the
+  amplitudes and the prior without changing the likelihood.
+
+**The bridge** (per session; shared by coupling and halo)
+- **The form** (decision): the transfer admittance between two places on the bridge.
+  - Below about 1.4 kHz it is a sum of soundboard modes. Each mode has a frequency, a damping, and a shape along each
+    bridge that is smooth in position. 64 modes to start; ones the evidence does not use shrink away.
+  - Above about 1.4 kHz it is smooth in frequency and position.
+- **Why** (cited, `interactions.md` 4):
+  - the coupling is the bridge's admittance;
+  - it is modal below about 1.1-1.4 kHz and swings by ±10-15 dB between resonances;
+  - a grand's board has 8 modes below 330 Hz.
+
+  A coupling that is smooth in frequency could not hold those swings. It would also be the "few numbers" the owner
+  ruled out.
+
+**Context** (zero for a note alone; set by the MIDI). Each row enters with its size free.
+
+| part | form | in training | in the player |
+|---|---|---|---|
+| dampers | a rate after the note-off and under CC64, with a term that grows with the string's level (the half-pedal's amplitude limiting); the delay before landing; sostenuto as a latch; keys without dampers | the rate as a smooth function of CC64 per register; the level term, with a prior toward zero; the delay; a rate per key that may go to zero | as trained |
+| coupling | each sounding partial, with the open strings' partials within 3 Hz of it, is one coupled system through the bridge's admittance. The strike drives its own string, and the system's normal modes carry the sound, so the open strings' ring and the struck partial's changed decay come from one form | the admittance (above) | as trained |
+| halo | at each strike, the knock reaches every open string through the admittance and gives its modes random amplitudes | their expected energy per STFT bin enters the residual's variance; its law in frequency is learned | random amplitudes drawn on the open keys' modes |
+| soft pedal | the strike prior at the CC67 value, between the scaffold's una corda and normal patterns | the interpolation per partial | as trained |
+| re-strike | the superposition is already in the model; a contact term adds random energy on the struck key's modes for the first 150 ms of a re-strike of a ringing string | its expected energy in the residual's variance; its law | random amplitudes drawn on the struck key's modes |
+| noises | pedal events (few) and damper events (one per note-off): one waveform per kind and register | columns: the waveform and a gain per event, with a learned variance | the waveform at its mean gain |
+| generic open strings | every key whose dampers are up and that is not struck: free energy at each of its partials, per register, band and pedal state | its expected energy in the residual's variance | random amplitudes drawn on the open keys' modes |
+| generic pedal decay | per key and partial, a free factor on the decay while the sustain pedal is down | the factor, with a prior toward 1 | as trained |
+
+Sources for the table:
+- the effects and their sizes: `interactions.md` 1-4;
+- the ring is made of the open key's own modes (`grown_synth.md` 15.10);
+- the pedal changes a struck note's own partials, both ways (`interactions.md` 2);
+- a string mode responds only within about 1 Hz of its frequency, so 3 Hz is a margin; 3 Hz is also the reach
+  `interactions.md` 2 uses for "coinciding" partials;
+- under a part-pressed pedal, a released note drops 18 dB below CC 40 and 5 dB from CC 64 on (`interactions.md` 3).
+
+Decisions in the table:
+- **The physical rows and the generic ones are both in** (go wide, 1). The generic rows hold whatever the physical
+  forms miss. They are also the ones most likely to take up per-key error, and step 1 checks exactly that.
+- **Random parts are integrated out in training.** As columns per strike, the halo alone would add every open
+  string's modes: about 4,700 with the pedal down, or some 10^8 columns per hour of music.
+- **The damper has a level term.** The half-pedal's damper-string phase is nonlinear (read: Lehtonen 2009,
+  `interactions.md` 4), and 33 % of MAESTRO's 7.04 M strikes have CC64 between 10 and 110 at their note-on (run,
+  `runs/plan_checks/pedal_count`). Adding the term is cheaper than testing whether it is needed, and the evidence
+  sets its size.
+
+**Per strike**
+- **The struck modes' complex amplitudes**, integrated out under the prior in training.
+- **In the player, a strike is piano A's recorded strike**: a take at random at the nearest recorded velocity, its
+  amplitudes and attack residual, with each partial's power from the adapted prior. This is the modal player of
+  `grown_synth.md` 14.3 with MAESTRO's powers (decision). The reasons:
+  - Drawn from the prior, strikes read 6.5 dB against the takes, against 4.2 for the table's strikes and 4.2
+    between two takes. That is worse on 13 of 13 keys (run, 4.0).
+  - The prior's spread is far wider than one velocity's takes. It is fitted over all velocities, and its
+    clusters are independent.
+- **An onset offset** within ±15 ms of the key's mean delay, fitted per strike. A strike's sound scatters by 4-6 ms
+  against its MIDI time, on a delay of 7-15 ms (`interactions.md` 3).
+
+**The residual** (e_left, e_right) is modelled per bin of a short-time Fourier transform: frames of 2048 samples
+(85 ms) every 512 (decision: about two bins between the lowest key's partials, and the weights move in steps of
+21 ms).
+- **The bins are independent** of each other (Whittle's approximation, known).
+- **The two microphones share a 2 x 2 covariance** in each bin. The per-key error is the same strings heard twice;
+  counting it as independent would count it twice.
+- **The tails are heavy** (Student-t, with a learned degree of freedom). These are live recordings: coughs, chairs
+  and breathing are not in the model.
+
+The predicted variance in each bin is the sum of four things:
+- the recording's noise spectrum, per piece. It starts from the silence before the piece (`grown_synth.md` 11) and
+  is learned, since 0.8 s of silence does not pin it (11);
+- a learned share κ (per register and band) of the energy the sounding strikes are expected to have in the bin;
+- the expected energy of the random rows: halo, contact and generic open strings;
+- the scaffold's attack profile.
+
+The variance depends only on the MIDI and the parameters, never on the data it scores. Reasons:
+- white noise with one variance per sample is the form that stalled at weak partials (`state.md` 4);
+- the model's error follows the notes: -28.5 dB on single notes and -15 to -21 dB in music on Pianoteq
+  (`grown_synth.md` 14.2, 15.8);
+- the frame scores in the code took their variance from the data's local average, so they were not a likelihood
+  (`state.md` 3).
+
+**What the player plays**: every row of the table, as its last column says. It does not play κ (the model's own
+error) or the noise.
+
+## 3. The objective and the machinery
+
+- **The objective** is log p(y_left, y_right | MIDI; θ), with every random amplitude integrated out under its prior.
+  - It is the likelihood the grown synth's filter computes with no tracking, but with the residual of 2 in place of
+    white noise, and computed in batch.
+  - No tracking (decision): tracking pays for wrong or missing modes (`grown_synth.md` 8), and it would take up
+    context too, which the rows of 2 are meant to hold.
+- **The reading** is the held-out pieces' log-likelihood in bits per sample, by region (attacks, between strikes,
+  pedal up, pedal down). It is the objective itself, not a new measure.
+- **The amplitudes** come from the posterior mean by conjugate gradients, exact in the time domain
+  (`pianonn/grown_ctx.py`; it matches a brute-force solve to 1e-6, `grown_synth.md` 15.8). The solve moves to the
+  GPU:
+  - block synthesis as batched matrix products (a mode is geometric within a block);
+  - the path as an FFT convolution per register;
+  - the residual's weights in the STFT domain, with the Student-t weights updated between solves.
+
+  Each solve starts from the last step's amplitudes.
+- **Gradients.**
+  - For frequencies, rates, path, admittance and the generic decay: at the solved amplitudes (the envelope theorem).
+    The amplitudes are solved again at every step, not frozen as in `grown_fit` (`state.md` 3). The envelope
+    theorem holds only at the solution, so a warm solve that stops early bends the gradient (U14). Four of six fits
+    in 15.8 stopped at their iteration cap.
+  - For the strike prior: EM, using each strike's own block of the posterior covariance, which the preconditioner
+    already builds.
+  - For the residual's laws (κ, the random rows, the noise, the tails), which enter only its variance: exact under
+    Whittle's approximation.
+
+  So the objective is computed approximately: the log-determinant of the strikes' full posterior is left out
+  (decision; U5).
+- **The update**: Adam on batches of pieces (decision: Adam copes with the noise that batches add; the sign-only
+  iRprop- steps of `cmd_tune` are dropped).
+- **Frequencies start close** (decision). Piano A's partials can be farther off the Yamaha's than a time-domain
+  gradient can see, which is about one over the note's length. The recovery in 2 started 3 cents off. So each key's
+  tuning in each piece starts from a search over offsets on its partials' spectrum.
+- **Speed.** The target is one step over a minute of stereo music in about 1 s (mine).
+  - **Measured on the GPU** (run, 4.0): one iteration (synthesis and its adjoint) takes 8-26 ms per minute of music
+    on 2018 pieces. With 8 registers, the path to two microphones and the STFT weights it takes 13-31 ms. The
+    longer the piece, the lower the cost per minute.
+  - So a step of k iterations plus a gradient is about (k + 2) x 13-31 ms per minute: 0.3-0.7 s at k = 20.
+  - **Memory**: a 702 s piece takes 8 GB, so long pieces are cut into stretches.
+  - **Not timed yet**: k under the residual's weights, the Student-t reweighting, the onset search per strike, and
+    the coupled normal modes, which change at every step (U6).
+  - On MAESTRO the CPU takes 0.45-0.77 s per iteration per minute, not the 0.17 of Pianoteq's excerpt
+    (`grown_synth.md` 15.8): pedalled notes ring longer.
+  - At the target, one pass over round 1 (18.9 h) takes about 19 min.
+  - The run of 39 steps in 86 min (`runs/grown/step3/tune_n54`) rebuilt everything at every step through a
+    per-sample filter on the CPU.
+
+## 4. Steps
+
+Each step trains every part, together; nothing is frozen. Check runs take about 30 min, on part of round 1 where
+needed. There is one long training on MAESTRO, after the known answers pass.
+
+### 4.0 Checked before building (2026-12-02)
+
+Four assumptions could be tested without building the plan (`runs/plan_checks/`, each script with its output).
+
+- **U12, strikes drawn from the prior: fails.**
+  - What was run: the check of `grown_synth.md` 14.3 (13 keys, the held-out velocities 50 and 90, the envelope
+    error over 0.1-2.95 s against the three takes).
+  - Result: strikes drawn from the bank's prior read 6.5 dB in the median, worse than the table's on 13 of 13
+    keys. The table reads 4.2, two takes 4.2, and the prior's main pattern 5.3. The check reproduces 14.3 (two
+    takes 4.23 there and here).
+  - Blind spot: the envelope reading cannot see the phases between partials.
+  - Changed: the player's strike (2, per strike).
+- **U6, speed: the core holds.**
+  - What was run: the solve's operator (`grown_ctx.Design`) in torch, checked against numpy to 3e-7.
+  - Result: on pieces of 142 and 702 s, 26 and 8.3 ms per minute per iteration (30 and 54 times the CPU). With 8
+    registers, the path and the STFT weights: 31 and 13 ms.
+  - What it leaves out: what 3 lists as not timed.
+  - Changed: the speed figures in 3.
+- **U8, one instrument and one tuning in 2018: fails as stated.**
+  - The measure: the spectral tuning search (D8). Known answers on Pianoteq's renders: shifts of 0 and +3 cents read
+    -0.07 and +2.91 (352 keys); a key's estimate has about 0.9 cents of noise.
+  - Overall pitch re Pianoteq: R1 +0.8 (pieces -0.2 to +1.9), R2 +3.2, R3 +2.4 cents.
+  - Each key's tuning profile, with the overall pitch removed: within the noise inside a round (1.4-1.5 cents rms
+    between pieces, noise 1.3). The round profiles are 1.6-2.4 cents rms apart.
+  - Round 3's stretch pattern (the deviations' slope against n^2, per key) correlates 0.51 with rounds 1 and 2.
+    Seven random round-1 pieces correlate 0.78-0.95 with the rest of round 1. So round 3 is another instrument or
+    setup; its repertoire was not excluded as the cause.
+  - Changed: a session is a round (1); tuning per key and round plus a pitch per piece (2).
+- **U1, one hall over 2018: not falsified, and only as far as T60 can see.**
+  - What was run: P4 on 400 free decays.
+  - Result: R1 and R2 agree within their 90 % intervals at 250 Hz-2 kHz (1 kHz: 1.82 and 1.87 s). R3's 11 decays
+    agree too. All rounds together give 2.30 / 1.82 / 1.40 s at 250 Hz / 1 kHz / 4 kHz, close to the record's 2.3 /
+    1.75 / 1.5.
+  - What it cannot see: whether the waveform repeats.
+
+### Step 0: the solve on the GPU
+
+**Built**: the solve with stereo, the path, the residual's weights and the random rows' variance. The operator's
+core exists (4.0).
+- It is checked against the CPU solve on that solve's test passage (to 1e-6).
+- It is timed per minute of music on round-1 pieces, whole and cut into stretches.
+- Read on a few steps:
+  - k, the number of iterations a warm start needs under the residual's weights;
+  - the gradient at k iterations, against the gradient at a full solve (U14).
+
+**What the result changes**:
+- If a step takes well over the target, the check runs use part of round 1. The model stays the same size.
+- If the gradient at k strays, k goes up, or the solve gets a better preconditioner, before anything trains on it.
+
+### Step 1: known answers on Pianoteq
+
+These are code and form checks on the 2018 renders. They show whether the parts find what they should and leave
+alone what they should not. They do not show that the parts will do so on MAESTRO.
+
+Common to all three fits:
+- the whole model of 2;
+- the MIDI times moved by MAESTRO's onset scatter;
+- the render passed through a known stereo hall with a response per key, alike within a register but not equal
+  (decaying noise at the hall's T60 by band, direct-to-reverberant +3 dB). So the eight registers are an
+  approximation here, as on MAESTRO.
+
+**1a. Resonance off, right inner structure, known changes.** The scaffold the fit starts from has every adapted
+number (tuning, inharmonicity, partial shifts, decay factors, strike levels, attack gains) changed by a known random
+amount on two thirds of the keys. The other third is left at the true values.
+- **What must come back**:
+  - each changed number, in that number;
+  - the unchanged keys' numbers, unmoved. This is where a number taking up the hall, the dampers or the onset
+    scatter shows;
+  - coupling, the halo and the generic rows near zero, since the render has no resonance. Dampers, soft pedal and
+    the contact term are Pianoteq's own and need not be zero;
+  - the path's T60 and direct-to-reverberant ratio;
+  - the damper rate, against Pianoteq's release takes (`pianoteq.md` 2);
+  - each strike's partial energies, within about 1 dB of the takes (the reading of 15.9).
+- **A miss** is fixed in the code or the form here, where the answer is known.
+
+**1b. Resonance off, wrong inner structure.** As 1a, but each partial's inner pattern is taken from a neighbouring
+key.
+- Coupling, the halo and the generic rows must stay near zero. This check holds the hard part: per-key error that
+  looks like context.
+- A row that fills up is taking per-key error. It is dropped or given a narrower form before MAESTRO; the generic
+  rows are first in line.
+- Also read: how far the adapted numbers land from 1a's. That is what an inner structure the music cannot change
+  does to them (U9).
+
+**1c. Resonance on, right inner structure.**
+- The coupling and halo learned from the music are run on the lab's held-key case. They must give its ring: +27 to
+  +36 dB over the two notes alone for the related pairs, about +5 dB for the unrelated one (`grown_synth.md` 15.10).
+  The fit never sees the lab case.
+- A miss means the coupling's form changes.
+
+**What step 1 leaves out**:
+- the Yamaha's own kind of per-key error;
+- real coupling, which is not Pianoteq's;
+- a real hall's drift over hours, real microphones and live noise.
+
+### Step 2: MAESTRO, round 1 of 2018, everything at once
+
+Check runs on part of round 1, then one long training. A random tenth of the pieces is held out. Rounds 2 and 3 come
+after, as sessions of their own, starting from round 1's per-key numbers.
+
+**Read** (alarms):
+- the held-out bits by region (3);
+- the path's T60, against the hall's measured one on 2018 (`tone_measures.md` 10);
+- the held-out pieces under the session's path, with only their per-piece numbers fitted (U1);
+- the per-piece pitch and the per-key tuning: beyond 4.0's, a sign that round 1 is not one session;
+- the residual by key within a register (U2);
+- which rows the evidence keeps, generic ones included, and how large they come out against step 1's;
+- the board modes, against the record: 8 below 330 Hz on one grand, swings of ±10-15 dB;
+- the adapted numbers, for gross departures only. Piano A is not the Yamaha, so no answer exists for them.
+
+**The player**, from the MIDI alone, on the held-out pieces.
+- **Free-run alarm**: its level by segment against the recording, the reading of 14.3.
+- **The ear ranks, blind**, three things:
+  - the player;
+  - the modal player from Pianoteq's tables (`grown_synth.md` 14.3), through the player's path, so that the hall is
+    not what tells them apart;
+  - MAESTRO's recording.
+
+**What the result changes**:
+- a T60 far from the hall's, or a path that fails on held-out pieces, changes the path's form (length, registers,
+  per piece);
+- tuning that splits within round 1 means the round is split into sessions;
+- a row the evidence does not keep is dropped;
+- if a generic row stays large while a physical row stays empty, that physical form is missing what the music has,
+  and the generic row's shape says where;
+- if the player does not rank above the Pianoteq player, the free-run alarm and the held-out bits by region are read
+  for where it goes wrong. The ear does not say why.
+
+## 5. Decisions in one place
+
+| | decision | reason | what would change it |
+|---|---|---|---|
+| D1 | 2018 first, round 1 first; a session is a round | the same MIDI exists as Pianoteq renders, resonance on and off; the hall's T60 was measured on 2018; the tuning and round 3's stretch differ by round (4.0) | none needed: the owner left the year open |
+| D2 | every number pianos differ in adapts, with a prior toward piano A's whose width is learned; per partial, not only per key; the inner structure stays | the rule in 2; the owner's rule | step 1a and 1b |
+| D3 | the path as 8 register responses of 3 s per microphone; a right-microphone departure per key and partial; fixed gauges | the hall's T60; one source position per register | the residual by key within a register; the held-out pieces |
+| D4 | the residual per STFT bin (2048 / 512): predicted variance, 2 x 2 across microphones, Student-t | 2, the residual | the held-out bits by region |
+| D5 | no tracking | tracking takes model error and context alike | none planned |
+| D6 | EM with per-strike posterior blocks for the strike prior | the blocks are already built; the full log-determinant is costly | U5 |
+| D7 | Adam on batches of pieces | a noisy objective; sign steps dropped | step sizes set on step 1's fits |
+| D8 | tuning starts from a spectral search per key and piece | a time-domain gradient sees about one over the note's length | none planned |
+| D9 | the hall is the player's last stage, switchable | the target is the recording | the owner |
+| D10 | physical and generic context rows, both in | go wide; the generic rows hold what the forms miss | step 1b |
+| D11 | random rows integrated out in training, drawn in the player | as columns, ~10^8 per hour of music | none planned |
+| D12 | coupling within 3 Hz | a string mode's bandwidth is 0.15-1 Hz | the admittance's fit at the edge of the reach |
+| D13 | coupling and halo through one bridge admittance: 64 board modes below about 1.4 kHz, smooth above | the coupling is modal and swings ±10-15 dB (`interactions.md` 4) | the evidence's use of the modes |
+| D14 | one MAESTRO training, with every part | the owner's point on confounding (1); the ear does not diagnose a part-built player | none planned |
+| D15 | the player's strike is piano A's table strike, with each partial's power from the adapted prior | prior draws read 6.5 dB against the table's 4.2 (4.0) | a strike model that reads like the table |
+| D16 | tuning per key and session, plus a pitch per piece | 4.0: profiles hold within a round, pitch moves by piece | none planned |
+| D17 | a gain per piece and microphone; a level term in the damper rate | cheaper to have than to test (U7, U10) | the evidence sets their sizes |
+
+## 6. What it rests on, untested
+
+- **U1. The hall stays the same over a session.** Its T60 does, across all three rounds (4.0); whether its waveform
+  repeats is not seen. If it does not, the path is fitted per piece, or its late part
+  becomes a variance, which weakens what context can be learned against. Step 2 reads this on held-out pieces.
+- **U2. Eight register responses carry the path well enough.** Read from the residual by key within a register.
+- **U3. Where the struck note still sounds, context's forms do not take the Yamaha's per-key error.**
+  - Once the driver is damped and other strings stay open, the ring stands out: +27 to +36 dB over what the notes
+    alone leave (`grown_synth.md` 15.10).
+  - With the pedal down the driver keeps sounding. There the halo, 30-45 dB under the struck note (read,
+    `interactions.md` 4), and the open strings' share overlap a per-key error that is -28.5 dB on Pianoteq's own
+    notes (14.2) and larger with piano A on the Yamaha (mine).
+  - The pedal's change to a struck note's own decay is larger: up to +9 dB at 2-4 s on Pianoteq (`interactions.md`
+    2), and the fundamental's T60 rises 40-65 % on one real grand (read, `interactions.md` 4).
+  - Step 1b covers one kind of per-key error, not the Yamaha's.
+- **U4. Piano A's inner structure and attack waveform, with the numbers adapted, are near enough to the Yamaha.**
+  The owner accepted the beating. The attack and the missing partials (2) are untested, and only the ear tells.
+- **U5. Per-strike posterior blocks are good enough for the strike prior.** The left-out part matters most where
+  strikes overlap (chords, the pedal). There the partials that carry a note's power are the least separable: on
+  Pianoteq, partials 2-4 reach u ≥ 0.9 in only 9-19 % of strikes (`grown_synth.md` 15.8).
+- **U6. The whole step reaches the target.** The core does (4.0). Not timed: k under the residual's weights, whose
+  span (the noise floor against the partials) may raise it; the Student-t reweighting; the onset search; the coupled
+  normal modes. If the target is missed, check runs use less music.
+- **U7. The MIDI's velocities and pedal values mean the same thing over a session.** A recording gain that moves
+  between pieces is now a parameter (D17).
+- **U8. One instrument per round.** Round 3 differs from rounds 1 and 2 in its stretch (4.0); within round 1 the
+  tuning profiles hold within the noise.
+- **U9. Parts that keep to their own sound on the Pianoteq twin do the same on MAESTRO.** The twin lacks the real
+  hall's drift, live noise, and the Yamaha's own error. Step 1b shows how much a wrong inner structure moves the
+  numbers. Nothing shows which part takes up a real hall's drift.
+- **U10. A damper rate per CC64 value, with a level term, is close enough** for the third of strikes that start
+  under a part-pressed or moving pedal.
+- **U11. The coupling's size per pair of keys inherits piano A's detunings within a unison.** The ring depends on
+  how far an open string's partial sits from its driver, within about 1 Hz. The owner accepted A's beating for a
+  key's own sound. Of what it does to the coupling: "probably, let's find out haha" (owner).
+- **U12. Piano A's table strikes, with MAESTRO's powers, are near enough to the Yamaha's strikes.** Drawing
+  from the prior failed (4.0), so the player uses the table. Only the ear tells.
+- **U13. Music fixes the bridge's 64 board modes, with their shapes along the bridge.**
+- **U14. A warm solve that stops after k iterations gives a gradient close to the converged one.** Step 0 reads
+  this.
+
+## 7. Not in this plan
+
+- **Real time on a CPU.**
+  - With the pedal down, the open strings add about 4,700 modes for 88 keys.
+  - The 10 ns per mode and sample on record (`grown_synth.md` 7) is the filter's, with its loss and gradient. At
+    that speed they would take 1.1 s per second of sound.
+  - The player runs no filter: a mode is one complex multiply-add per sample. Its speed on a laptop core is not
+    measured.
+  - The path's 16 convolutions of 3 s are not timed either.
+  - This comes after step 2. The model is not built with a CPU budget as a constraint, which is a risk of its own.
+- **The other nine years.** Each is a session of its own, with its per-session parts fitted again.
+- **A network for what the residual holds.**
+- **The humanizer** (parked, `state.md` 5).
+
+## 8. Open for the owner
+
+- **Q1.** May a partial the scaffold lacks be added from the music? Adding one is structure taken from music, which
+  the direction rules out for a key's inner structure. Without it, those partials are never played (2).
