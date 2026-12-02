@@ -17,8 +17,18 @@ The table's was mine: its takes carried the tests' floor, and their innovations 
 against the filter's gains, which makes a broadband burst at every strike. Fixed, its floor reads level with
 Pianoteq's, and heard again: "the modal and the table versions sound very good", the table with a bit of onset hiss
 at times (excerpt 7). The network's noise is larger and not traced by a run (14.6). **Next: the modal version on
-MAESTRO, fitted from the music with a hall after it; section 15 is the plan and the spec of its first stage (not
-built).**
+MAESTRO, fitted from the music with a hall after it; section 15 is the plan and the spec of its first stage. Steps
+A-C of it are built and run (15.8, reviewed in 15.9): the fit is exact and fast enough (90 s for 141 s of music),
+and read on each partial's energy both known answers pass, with a flat prior as well (within about 1 dB of the
+isolated takes; u* 0.15). Step C fails: the spec's source rule leaves 105 sources in 67 min, two thirds of the
+passages' notes are fallbacks, and those passages put +1 to +9 dB of sound between the peaks. Page 1 was not made
+public. Open: how a note table and the attack residual are to come from the fits. The route after that, talked
+through with the owner the same day: nothing cut out of the music, each key's pattern from quantities that add up
+across notes; the plan is `docs/from_music.md` (proposed, not agreed; 15.10 has the lab reading it starts from).
+It was reviewed and first run the same evening (`scripts/grown_stats.py`, `runs/grown/stats/`; its sections 2.2, 5
+and 6): a partial's energy over time comes out of the music by key, velocity and pedal, and so does what the open
+strings do under the pedal, which changes a struck note's own partials by whole dB in both directions and is not an
+added sound; the modes inside a partial and the spread between strikes do not come out.**
 - **The form holds.** A modal bank as the predictor, with gains set by the MIDI alone, has an exact likelihood and
   costs 10 ns per mode and sample (section 7).
 - **On Pianoteq it reaches the noise between strikes.** Grown banks for all 88 keys leave 0.04-0.28 bits per sample
@@ -1119,7 +1129,7 @@ after (the first run: 7.3, +2.7, +4.3). No better.
 
 The modal bank is also what the C++ engine could run as it is: a sum of decaying sinusoids per note.
 
-## 15. The modal piano on MAESTRO: the plan and the spec (2026-12-01; nothing here is built)
+## 15. The modal piano on MAESTRO: the plan and the spec (2026-12-01; steps A-C built and run, 15.8; reviewed, 15.9; the route after, 15.10)
 
 **Where this comes from.** The owner heard the 12 passages again with the rebuilt table (as a private artifact,
 remotely): "the modal and the table versions sound very good"; the table "still has a bit of onset hiss at times (eg
@@ -1341,3 +1351,239 @@ stretches heard), the engine never saw them. A win shows it can sound more real 
 that it carries to new ones. What the owner names as missing sets what is added next.
 
 **Time.** No run of this size is logged. Step B's time on the shortest piece gives the first estimate.
+
+### 15.8 Stage 1, steps A-C as built and run (2026-12-01)
+
+Code: `pianonn/grown_ctx.py`, `scripts/grown_ctx.py` (`sep`, `truth`, `fit`, `ka1`, `ka2`, `table`, `play`, `page`),
+`tests/test_grown_ctx.py` (16 tests). Runs in `runs/grown/ctx/A`, `B`, `C`, each with its log. The six pieces are
+numbered by length, 0 (141 s, excerpt 3) to 5 (1464 s). Labels: run / mine.
+
+**Where the spec left a choice, what I chose** (mine; all before the runs they affect, except where said):
+- **The solver is exact in the time domain.** The spec named a per-band baseband solve and asked for a match to a
+  brute-force time-domain solve to 1e-6; a band split cannot give that (the bands leak into each other). Built:
+  conjugate gradients on the normal equations, the synthesis and its adjoint done block-wise (1024 samples; within a
+  block a mode is geometric, so one real matrix product per key and piece of the note), preconditioned per strike by
+  its own Gram matrix in closed form plus the prior. It matches the brute-force solve to under 1e-6 on the test
+  passage (two keys, six strikes, a re-strike, a pedal, a held-out stretch, attack weights; both priors), and
+  `strike_amps` on a single clean strike to 5 % of the largest amplitude. Columns are cut 80 dB down, on the block
+  grid. The prior's eigenvalues are floored at -60 dB of the largest. Stopping: 200 iterations or a relative
+  residual of 1e-4; on the known answer the errors stop moving after about 100 iterations (piece 0: the same at
+  100 and 300).
+- **u** (step A) is computed with the floor's weight and the held-out stretches at zero, without the attack
+  profile: the closed-form Gram needs a weight that is constant between the notes' breakpoints.
+- **"Stands 20 dB over the noise"**: the partial's power at the strike (sum |a|^2 / 2) over the noise's power in its
+  band (4 R half / SR, the band of `strike_amps`).
+- **The flat ridge**: variance 1 (full scale) per mode. After it failed, one more: the piece's mean power spread over
+  one strike's modes.
+- **u*** per bin of u 0.1 wide (on a 0.05 grid): over "u >= g" the threshold is 0 whatever happens at low u.
+- **Known answer 1 without the attack residual.** I first rendered it with the residuals, as `render_note` plays a
+  note. That is not the own class: the tables' amplitudes are extrapolated back from 48 ms or more after the strike
+  (`strike_amps`), and the residual holds what the first milliseconds do instead. That run is kept as `ka1r`.
+- **Wall time of step B** (run): 90 s on the shortest piece (1 s design, 3 s preconditioner, 200 iterations at
+  0.4 s); 1.0, 6.3, 5.5, 11.6 and 16.5 min on the others (1.6-4.6 s per iteration).
+
+**Step A** (run; `runs/grown/ctx/A/`; 0.5-14 min per piece). Over the six pieces (648 586 strike-partial pairs,
+held-out strikes left out): u >= 0.9 for 36 %, >= 0.5 for 55 %, >= 0.05 for 81 %. Share at u >= 0.9 / >= 0.5:
+
+| keys | partial 1 | 2 | 3-4 | 5-8 | 9+ |
+|---|---|---|---|---|---|
+| 21-44 | 0.36 / 0.54 | 0.12 / 0.19 | 0.14 / 0.25 | 0.17 / 0.30 | 0.41 / 0.62 |
+| 45-68 | 0.24 / 0.38 | 0.12 / 0.20 | 0.11 / 0.21 | 0.20 / 0.37 | 0.47 / 0.68 |
+| 69-92 | 0.11 / 0.20 | 0.09 / 0.17 | 0.19 / 0.37 | 0.53 / 0.75 | 0.74 / 0.91 |
+
+- **The partials that carry a note's power are the least determined.** Partials 2-4 reach u 0.9 in 9-19 % of
+  strikes. By piece: 80 % at u >= 0.9 on the sparse piece 1, 21 % on the dense pedalled piece 2.
+
+**Step B, known answer 1** (run; `ka1.txt`; pieces 0 and 1 by our own renderer from the isolated-take tables, the
+soft pedal as `strike_soft`, white noise at -54 dBFS; partials 20 dB over the noise, held-out strikes left out):
+
+| u | n | median error (dB) | median abs | p90 abs |
+|---|---|---|---|---|
+| 0-0.1 | 2215 | -0.40 | 0.98 | 3.80 |
+| 0.1-0.3 | 1616 | -0.35 | 0.71 | 2.83 |
+| 0.5-0.7 | 485 | -0.19 | 0.59 | 2.29 |
+| 0.9-1 | 2354 | -0.13 | 0.43 | 2.26 |
+
+- **Fails, narrowly**: at u >= 0.9 the median is 0.43 dB (under 0.5) and the 90th percentile 2.26 dB (over 2).
+  Piece 1 passes (0.18 / 0.72), piece 0 does not (0.57 / 2.51). The error is the noise's: 0.26 / 1.46 for
+  partials 30 dB over it, 0.20 / 0.88 at 40 dB. Piece 0 is staccato (median hold 0.06 s), so a note has little
+  time to show its amplitudes. The -0.1 to -0.4 dB is the prior pulling weak partials in.
+- **u predicts little here**: the error at u under 0.1 is 0.98 dB. The prior was fitted on the same takes as the
+  tables, so it splits unresolved partials nearly right. MAESTRO will not have that.
+- **u* = 0.05** (the 0-0.1 bin's p90 is 3.80, every bin from 0.05 up under 3).
+- **Without the bank's prior it fails outright**: the ridge at full scale reads +18 to +28 dB (close modes of one
+  partial take large amplitudes that cancel), the ridge from the piece -2.6 to -3.8 dB. So MAESTRO needs a fitted
+  strike prior (step E's open question).
+- **With the attack residual in the render** (`ka1r.txt`, piece 0): 2.2 dB median error at every u and every level
+  over the noise. The amplitudes the music shows are those that explain a note's first milliseconds; the tables'
+  are extrapolated from later.
+
+**Step B, known answer 2** (run; `ka2.txt`, `ka2_energy.txt`; Pianoteq's six pieces; main-pool strikes, u >= u*):
+- **Fails**: the partial power from the music is +2.36 dB over the isolated-take table in the median (absolute
+  2.70 dB, p90 7.4, where the table's takes differ by 0.52 dB); +3.4 dB in the bass, +1.9 in the middle, +0.5 in
+  the treble.
+- **Mostly the measure** (a diagnostic, not a changed criterion): sum |a|^2 counts close modes that cancel each
+  other. A partial's energy over its first second instead differs by +0.26 dB in the median (absolute 1.01, p90
+  3.8; the takes' spread 0.27); middle keys 0.73 dB absolute, the bass +0.97. So the fit gives the partials about
+  the right sound but its modes within a partial a different, more cancelling pattern than the takes' fits.
+- **What the full modal model leaves of each piece outside the attacks** (2 ms before to 150 ms after every
+  note-on; 20-77 % of the samples): -15.4 to -20.6 dB (single notes, 14.2: -28.5).
+
+**Step C** (run; `runs/grown/ctx/C/log.txt`; u* 0.05):
+- **Coverage, first: the sources are too few.** 105 from 67 min of music (33 main, 72 soft pedal). Rejected:
+  14 677 strikes for less than 90 % of their power at u >= u* (the low partials again), 11 363 for another note-on
+  within the 152 ms, 3 351 for other notes within 15 dB, 2 406 with the soft pedal between 0.02 and 0.5. 56 of the
+  72 keys the 12 excerpts play have no main source. 1174 of their 1765 notes took the fallback: a key without a
+  source gets the prior's main pattern within each partial at the energy curve from the music, and the nearest
+  key's source residual (mine, the spec's "nearest key's source" cannot carry one key's modes to another).
+- **Readings, failed** (against 14.3's render from the isolated takes, which reads -0.6 to +0.3 dB between the
+  peaks): the level is +1.85 dB in the median over the 12 (criterion 1 dB); the soft-pedal excerpts 2, 10 and 11
+  are +7.8, +7.1 and +12.4 dB; between the peaks at 1-5 kHz +1.0 to +9.1 dB re Pianoteq on the dense excerpts
+  (criterion 1.5 dB; +8 to +9 on excerpts 4, 7 and 8). The first run, before the fallback used the energy curves,
+  had a curve extrapolated without bound (excerpt 9 at +303 dB); fixed, both runs are in the log.
+- **Not the residuals** (a diagnostic, the attack residuals left out): the level +1.07 dB, the floor still +8.1 and
+  +8.4 dB on excerpts 7 and 8, the soft-pedal excerpts still +3 to +12 dB. So the extra sound between the peaks
+  comes with the modal amplitudes; the within-partial patterns of known answer 2 are the first candidate (mine,
+  not traced).
+- **Page 1 was not made public.** The readings fail grossly, and two thirds of the notes are fallbacks, so the page
+  would not answer its question (whether fitting from music keeps what the owner liked). `page` builds it on
+  request.
+
+**What this changes** (mine; 15.6: "page 1 worse: steps A-C's readings say where"):
+1. **The within-partial pattern** (first, it is in every from-music note): render single strikes from music fits
+   beside the same key and velocity from the isolated takes and read the floor between the peaks; if the
+   cancelling pairs are it, candidates are a tighter prior within a partial (the -60 dB eigenvalue floor is loose)
+   or fitting each partial's sound rather than its modes.
+2. **Coverage**: amplitudes and residuals need not come from the same strikes. Amplitudes from every strike that
+   passes the share rule (and that rule on the energy rather than sum |a|^2), residuals only from quiet attacks.
+   That changes the spec's step C, so it is the owner's call.
+3. **The soft pedal**: the music's soft strikes are 72 of the 105 sources and their path reads +3 to +12 dB; to be
+   read on its own once 1 is settled.
+
+### 15.9 The review of 15.8 (2026-12-01, the session that wrote the spec)
+
+Checked: the code read against 15.4, the three logs, the tests (16 pass), and two readings made again from the
+saved fits, no refit (`runs/grown/ctx/B/review_ka1_energy.txt`, `review_ka2_by_u.txt`; scripts
+`scratch/grown_ctx/review_*.py`). The build is sound: the solve is exact and tested against brute force, nothing was
+tuned past the spec, the failures are reported as failures, and holding page 1 back was right. Two of 15.8's
+conclusions do not hold, and most of what failed traces to the spec (mine), not to the fit.
+
+**Step B holds once it is read on what the data fix** (run). A partial has a median of four close modes; the data
+fix the sound they make together, not sum |a|^2 (15.8 found this for known answer 2 and did not carry it back).
+Two energies of a partial's fitted modes: over the samples the strike sounded in the piece, and over a first
+second undamped (what a note of another length needs).
+
+| known answer 1, u >= 0.9, 20 dB over the noise (n 2354) | sum of abs a squared | energy 1 s | energy as sounded |
+|---|---|---|---|
+| bank prior: median abs error / p90 (dB) | 0.43 / 2.26 | 0.14 / 0.79 | 0.09 / 0.57 |
+| flat prior (variance 1) | 18.0 / 35.7 | piece 0: 13.1 / 28.8; piece 1: 0.05 / 0.26 | 0.11 / 0.58 |
+
+- **Known answer 1 passes 15.4's criterion (0.5 / 2 dB) on either energy**, and with the flat prior as well as
+  with the bank's.
+- **"Without the bank's prior it fails outright; MAESTRO needs a fitted strike prior" is withdrawn for a partial's
+  sound.** What the flat prior leaves open is the split among a partial's modes, and that shows only where a
+  strike sounded too briefly to fix it: piece 0 (median hold 0.06 s) reads +13 dB on the first second, piece 1
+  (long notes, n 514) 0.05 dB. The flat-prior fit of piece 0 had also not converged (its sum |a|^2 error still
+  falling: 30.0, 24.7, 22.8 dB at 50, 100, 150 iterations).
+- **u does what it was built for once the prior does not hand over the answer.** Flat prior, energy as sounded, the
+  90th percentile by bin of u: 7.3 dB (0-0.1), 3.5 (0.1-0.2), 2.1 (0.2-0.3), 1.1 (0.4-0.5), 0.6-0.9 from 0.55 up.
+  **u\* = 0.15.** The 0.05 of 15.8 came from the bank's prior, which was fitted on the takes that made the truth:
+  the spec defined u* on a test that assumed the hard part (mine).
+- **Known answer 2 passes on the energy at every threshold** (Pianoteq's music against the isolated takes, energy
+  over 1 s; the criterion is the takes' spread, 0.28 dB, plus 1 dB):
+
+  | pairs let in | n | median (dB) | median abs | p90 |
+  |---|---|---|---|---|
+  | u >= 0.05 | 2935 | +0.26 | 1.01 | 3.82 |
+  | u >= 0.05, sounding 0.3 s or more | 2590 | -0.27 | 0.81 | 2.37 |
+  | u >= 0.9 | 1792 | +0.01 | 0.99 | 3.34 |
+  | u >= 0.9, sounding 0.3 s or more | 1490 | -0.53 | 0.84 | 2.35 |
+  | u < 0.05 only | 2423 | +0.79 | 1.63 | 6.57 |
+
+  Raising u from 0.05 to 0.9 does not lower the 0.8-1.0 dB, so what is left is not separability. Not traced
+  (candidates, mine: Pianoteq's own variation from strike to strike, the curve's velocity bins). The bass's +0.97 dB
+  falls to +0.11 once strikes sounding under 0.3 s are left out. Strikes sounding 1 s or more read -0.5 to -0.7 dB,
+  the treble -1.1 to -1.3: not traced.
+- **The same by the sustain pedal at the strike** (run; `review_ka2_pedal.txt`; per pair against the table at its
+  velocity, u >= 0.15, sounding 0.5 s or more): pedal up -0.33 dB in the median, 0.80 absolute (n 481); pedal down
+  -0.44, 1.08 (n 14 407). The struck notes are not credited with more under the pedal; the scatter is a third
+  larger. It does not show that the open strings' ringing was told apart: that has no columns in the fit, and how
+  much of it Pianoteq makes here is not measured.
+- **With the attack residual in the render** (`ka1r`, piece 0 only, u >= 0.9, n 1840): the energy as sounded reads
+  -1.25 dB in the median. The fit explains a 60 ms note's whole sound; the table gives a part of it to its
+  residual, so the table is not the truth for those samples. What follows (mine): a strike that sounds briefly
+  cannot give the amplitudes of a long note. Not run on piece 1.
+
+**Step C failed by the spec's source rule, and what it measured is the fallback** (read from `C/log.txt`; mine).
+- The rejections in order: of 29 496 strikes in a pool, 14 677 fail the share rule; of the 14 819 left, 11 363 have
+  another note-on within the 152 ms; of the 3 456 left, 3 351 have the other notes within 15 dB. The quiet-attack
+  rule passes 0.7 % of what reaches it. A strike 15 dB over everything else for 150 ms is the isolated note under
+  another name (rule 1), brought back by the spec.
+- The share rule and the sources' scaling run on sum |a|^2, and u* was 0.05: both of the points above.
+- 1174 of the 1765 notes are fallbacks (the prior's main pattern, another key's attack residual). So the floor's
+  +1 to +9 dB and the levels describe those, and 15.8's "the extra sound comes with the modal amplitudes; the
+  within-partial patterns of known answer 2 are the first candidate" is about amplitudes that mostly were not
+  fitted. Not traced. Without the residuals excerpts 0, 3 and 4 read -1.4 to +1.0 dB, so not every note from this
+  table raises the floor.
+- 311 notes under the soft pedal were rendered with no soft ratio at all ("soft ratio 1" in the log).
+
+**Left open in 15.8, not checked here.** The fits of pieces 2-5 ended on the 200-iteration cap at a relative
+residual of 1.4e-3 to 3.5e-3 (the tolerance was 1e-4; piece 2's is not monotone); "the errors stop moving after
+100 iterations" was shown on piece 0's own class only. What the model leaves outside the attacks (-15 to -21 dB,
+single notes -28.5) is not broken down; it is also what leaks into an attack residual cut from one strike.
+
+**What this changes** (mine; nothing built, to be weighed with the owner before step C is repeated):
+- The half that carries over to MAESTRO holds on Pianoteq: every strike's partial energies from the music, within
+  about 1 dB of the isolated takes, without a fitted prior. What failed is the recipe that turns fits into a note
+  table (one source strike carrying both its amplitudes and its attack residual).
+- Readings and rules on the energy, u* from the flat prior (0.15).
+- Amplitude sources chosen by u and by how long the strike sounded, with no condition on the attack.
+- The attack residual is a question of its own: one strike in music cannot give it while the other notes leave
+  -15 to -21 dB. Candidates: the mean over many strikes of a key and velocity bin (needs the residuals to repeat,
+  which Pianoteq's takes can show), or the engine's attack parts (15.7).
+
+### 15.10 A lab reading of interaction on Pianoteq, and what the route after 15.9 rests on (2026-12-01)
+
+**A reading that sees Pianoteq's interaction** (run; `runs/grown/ctx/lab/held_key.txt`, `held_key_modes.txt`; scripts
+`scratch/grown_ctx/reason_held_key*.py`). No pedal. Key 1 is struck at velocity 1 and held, so its strings are open
+and it makes almost no sound of its own (-130 dBFS); key 2 is struck at velocity 80 for 0.3 s. Read: the level
+0.7-2.7 s after key 2's release, where the two notes rendered alone and summed are nearly silent.
+
+| held, struck | the two alone, summed (dBFS) | the pair (3 random states) | pair over sum | pair re the struck note | with parameter 45 (Sympathetic Resonance) at 0: pair over sum |
+|---|---|---|---|---|---|
+| 45, 57 (octave above) | -95.3 | -61.4 -61.7 -61.9 | +33.6 dB | -30.9 dB | +0.2 dB |
+| 45, 64 (twelfth above) | -104.0 | -68.3 -67.7 -68.3 | +35.9 | -37.3 | +2.0 |
+| 46, 57 (no simple relation) | -95.4 | -89.9 -90.4 -90.3 | +5.3 | -59.4 | +1.3 |
+| 57, 69 (octave above) | -92.2 | -65.4 -64.6 -64.5 | +27.3 | -29.8 | -1.0 |
+
+- **The reading sees the known change**: +27 to +36 dB with the resonance on, within 2 dB of nothing with it off, and
+  it follows the keys' relation. The random states agree within 0.5 dB. The level readings used before (14.3: a
+  passage against the sum of its notes, 0.6 dB; unchanged with parameter 45 at 0) were blind to this: a ring 30 dB
+  under the struck notes adds 0.004 dB to a passage's level.
+- **Its size here**: one related open key rings 30-37 dB under the struck note, for seconds after it. With the
+  pedal down more strings are open; not read. A lone staccato note's own tail is also 12 dB higher with the
+  resonance on (-95.3 against -107.5 dBFS).
+- **The ring is made of the open key's own modes** (the grown banks of step 3, free amplitudes, least squares over
+  0.15-2.7 s after the release): projected on the held key's modes it leaves -19.3, -16.9 and -15.1 dB; on the
+  struck key's -11.0, -13.4, -3.9; on the neighbouring key's -0.2, -0.1, -0.0. So for this case the bank needs no
+  new resonators, only what a strike on one key puts into another's (n 3 pairs).
+
+**What this does and does not carry** (mine; a /reason on the route discussed with the owner: one bank for the whole
+instrument built on Pianoteq, moved to MAESTRO, the fit assigning sound to strikes, the synth grown for what rings,
+a small network for the short rest):
+- **Holds**: the lab half. Interaction can be read on Pianoteq, and the open strings' part fits the existing modes.
+- **Does not follow**: that a model right on Pianoteq is a starting point on MAESTRO. What carries over is the
+  form. Each key's modes and content are Pianoteq's, and 15.9's 1 dB had the modes given, exact timing and no hall.
+  On MAESTRO's music the readings on file are a partial projection leaving -7.1 dB in the median (Pianoteq -10.3
+  with the same tool; `pianoteq.md` 16) and the plain bank's 1.0 of 6.17 bits (section 11). Growing a bank from
+  music was never done (section 10: the banks came from single notes).
+- **The hall stands in the way of a waveform fit.** A hall of a few numbers per band matches the reverberant sound
+  in power only, so its waveform stays in the leftover: about -5 dB of the signal at a direct-to-reverberant ratio
+  of +3 dB, -10 dB at +10 dB (mine; the ratio is not measured). The leftover is what growth and a network would
+  learn from.
+- **The small network has no precedent here that worked**: the residual (-0.006 to -0.010), the network on the
+  innovation (14.4: predicts well, plays badly; not retrained on clean takes), T3.
+- **What would settle the middle**: one Pianoteq piano's model fitted to a differently set Pianoteq piano from its
+  music alone, through one fixed hall response the fit does not see and with MAESTRO's timing scatter, checked
+  against the second piano's single notes. Not built.
+

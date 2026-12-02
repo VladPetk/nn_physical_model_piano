@@ -209,7 +209,41 @@ filter's gains: a broadband burst at every strike); fixed, its floor reads level
 fix: "the modal and the table versions sound very good", the table with a bit of onset hiss at times. The network's
 noise is larger and not traced by a run (`docs/grown_synth.md` 14.6).
 Next: the modal version carried over to MAESTRO, fitted from the music with a hall after it. The plan and the spec of
-its first stage (the known answer on Pianoteq's renders of six 2018 pieces) are `docs/grown_synth.md` 15; not built.
+its first stage (the known answer on Pianoteq's renders of six 2018 pieces) are `docs/grown_synth.md` 15. Steps A-C
+are built and run (15.8; `pianonn/grown_ctx.py`, `scripts/grown_ctx.py`, `runs/grown/ctx/`): every strike's
+amplitudes from a whole piece in one exact solve (90 s for 141 s of music). Read on each partial's energy both known
+answers pass, with a flat prior too (within about 1 dB of the isolated takes; the review, 15.9). The table from the
+music fails: the spec's source rule finds 105 sources in 67 min, two thirds of the passages' notes are fallbacks, and
+they put +1 to +9 dB of sound between the peaks; page 1 was not made public. Open (15.9): how a note table and the
+attack residual are to come from the fits.
+The plan after that (2026-12-01, proposed, not agreed): `docs/from_music.md`. Nothing is cut out of the music: a
+partial's energy adds up across the notes that sound together, so one fit over all the music gives each key its
+table. Reviewed and first run the same day on Pianoteq (`scripts/grown_stats.py`, `runs/grown/stats/`; its sections
+2.2, 5, 6). What came out of the music: a partial's energy over time by key, velocity and pedal (0.3-0.6 dB from the
+isolated takes where a cell has 300 strikes; 93 pieces, ten bands), and what the open strings do under the pedal,
+which changes a struck note's own partials by whole dB in both directions (the fitted pedal-down table differs
+from the pedal-up one as the lab reading does, at about half its size: slope 0.46, the sign right in 88 % of the
+cells where the lab reads 2 dB or more; slope 0.01 and 51 % when Pianoteq's resonance is off). What did not: the modes inside a partial
+with free tables and a blind search (17 dB short of the bank's), how one strike differs from the next, and the
+hall's level. The owner pointed out that these were limits of how I built the fit, not of the approach; the plan
+was rewritten (second version) to fit the unison's known structure (strings per key, two polarisations, bridge
+coupling) with a few numbers per key from all strikes, the pedal and held keys as continuous inputs, and the hall
+as a linear rule on energy. Its first step tests whether that structure comes out of music. A lab reading of Pianoteq's interaction is in 15.10.
+Steps 1-4 of it were run on the night of 2026-12-02 (`docs/from_music.md` 9; `scripts/grown_unison.py`,
+`scripts/grown_lagfit.py`, `runs/grown/stats/unison/`). As set, steps 1-3 fail: on the exact answer the unison form
+fitted to the music matches the takes' own fit at keys 45 and 57 in the median (8-18 dB past a median random guess)
+but not at 33 and 72; on Pianoteq's render it fails at both keys, and not because of the sympathetic resonance (the
+render without it fails the same way). Step 4 passes as written but says little: through a hidden hall the read,
+with no hall term, loses about 10 dB of reach, and my hall estimator fails. The energies by key, velocity and pedal
+hold, dry and through the hall. The owner's question that night, whether exact inner modes
+matter for a scaffold to train the grown synth from, is answered in 9.7 (exactness no, some inner structure yes as
+the grown synth is built), with three routes in 9.8 (not agreed). A first probe in the synth's own terms (9.9, key
+57, Pianoteq's music between strikes): one mode per partial is 8-15 dB short of the bank grown on isolated takes at
+five keys (mostly partials 1-2), while a random unison around the measured centres comes within a few dB: the
+read shows the structure is needed and cannot resolve the unison's exact numbers. On isolated takes with a -74 dBFS
+floor, in a note's late part, the bank leaves 0.03-0.12 bits, unisons (random or fitted from music) 0.22-1.39, one
+mode per partial about 2 (keys 45, 57, 64): how the modes are fitted matters (the bank's search beats lag-table fits;
+the unison form costs more than free modes); whether any of it is audible is the ear's question.
 To hear, without the tests' noise floor: `samples/grown_notes_clean/index.html` (single notes),
 `samples/grown_passages_clean/index.html` (passages from the MIDI alone), `samples/grown_step4d/` (isolated MAESTRO
 notes, their modal part and the rest).
