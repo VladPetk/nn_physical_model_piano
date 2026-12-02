@@ -25,8 +25,9 @@ recording (the reset of 2026-11-11).
   takes are allowed ("we can also always employ Pianoteq for a warm start"); a real piano's recorded notes were
   proposed and the owner is open ("we can get a lot from just the individual notes").
 - **The music does two things at once**: it adapts the scaffold's per-key numbers to the target piano and teaches
-  context ("isn't it a bit of a false dichotomy ... Why can't it be both?", the owner). The scaffold's inner
-  structure stays piano A's; of its unison beating: "that is completely fine" (the owner).
+  context ("isn't it a bit of a false dichotomy ... Why can't it be both?", the owner). On the risk of confounding
+  the two: "it's only confounding if you don't take the pedal context into account" (the owner). The scaffold's
+  inner structure stays piano A's; of its unison beating: "that is completely fine" (the owner).
 - **Context and interactions**: open strings and coupling, re-strikes, the pedals, dampers. That part is large,
   partly nonlinear and partly random given the MIDI; it is "by no means a 'few numbers' thing" (the owner). What is
   known about it: `docs/interactions.md`.
@@ -37,8 +38,8 @@ recording (the reset of 2026-11-11).
   building a key's inner structure from polyphonic music (the owner said so repeatedly; every attempt stalled, 3
   below; adapting the scaffold's numbers is not that); a Wave2Midi2Wave-class model trained for dozens of GPU hours
   (the owner; 3).
-- **The plan**: `docs/two_stage_plan.md` (2026-12-02; nothing of it built yet; four of its assumptions checked
-  before building, its 4.0).
+- **The plan**: `docs/two_stage_plan.md` (2026-12-02; nothing of it built yet; four of its assumptions and two
+  points of a review checked before building, its 4.0).
 
 ## 3. What holds
 
@@ -101,8 +102,9 @@ recording (the reset of 2026-11-11).
   many velocity layers exist (e.g. the Salamander Grand, 16 layers; not in the project; a download needs the owner's
   OK). Never tested: whether a real, dry-ish note is held by a few modes per partial as Pianoteq's are (the reading
   of 14.2: what the modal sum leaves of the take; -28.5 dB on Pianoteq).
-- **The training on context**: the loss (the model's own likelihood is white, one variance per sample, as the score
-  that stalled at weak partials was; a band-wise form needs a predicted error per band); the gradient through the
+- **The training on context**: the loss (the model's own likelihood is white, one variance per sample; the score that
+  stalled at weak partials was white and took its variance from the frame's own average, and which of the two made
+  it stall is not known; a band-wise form needs a predicted error per band); the gradient through the
   gains (a full adjoint, or the gains recomputed at every evaluation, untried); the tracking floor should not train
   freely (wide tracking pays for wrong or missing modes, `docs/grown_synth.md` 8); how components for context enter
   and are kept. Drafts: `docs/grown_training_spec_v2.md` at 8dffca3 (its A4 and order assume per-key structure from
