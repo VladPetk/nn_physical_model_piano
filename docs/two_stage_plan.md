@@ -4,7 +4,8 @@ This is the plan for the player the direction asks for (`docs/state.md` 2).
 - **Stage 1** is the scaffold: each key's content, taken from single notes. It exists for Pianoteq's Steinway D.
 - **Stage 2** is the music. It adapts the scaffold to MAESTRO's Yamaha and teaches context at the same time.
 
-The steps in 4 are stage 2's. Status stays in `docs/state.md`; each step's results are written under the step here.
+The steps in 4 are stage 2's. Status stays in `docs/state.md`; each step's results are written in
+`docs/two_stage_plan_results.md`, under the same step.
 
 Labels:
 - **owner**: quoted;
@@ -18,8 +19,8 @@ Labels:
 - **The target**: "if we get 95% close to the sound of the recorded Yamaha from the MAESTRO dataset, that's amazing"
   (owner). The recording includes the hall and the microphones, so the player has to make them too. They are its
   last stage and can be switched off (decision: my reading of the quote). Switched off, the player is not the Yamaha
-  dry: the hall's colour per partial trades against each key's per-partial numbers, and only the priors set the
-  split (2, the path), so some of it stays in the keys.
+  dry: what a register's path cannot hold, the per-key colour of the direct and early sound, stays in the keys'
+  per-partial numbers (2, the path). Its size on the Yamaha is not measured.
 - **Real time**: the player runs on one laptop core with a few ms of lag (owner, `state.md` 1). This plan builds and
   trains the model; the real-time port comes after it (7).
 - **The scaffold** is Pianoteq's takes, as built (`runs/grown/step3/bank_n54`, `runs/grown/modal/table_n54`): "we
@@ -55,8 +56,10 @@ Labels:
   - R2: the Schubert sonatas, 12 pieces, 6.7 h;
   - R3: 7 pieces, 1.8 h.
 
-  The tuning differs between rounds, and within a round it moves a little between pieces, beyond the measure's
-  noise: about 0.9 cents rms between pieces of two recital groups, 0.5 within one (4.0). Round 3's partials stretch
+  The tuning differs between rounds, and within a round it moves a little between pieces: about 0.9 cents rms
+  between pieces of two recital groups (measured, beyond the measure's noise) and perhaps 0.5 within one (a hint;
+  4.0). A recital group is a label in the file names (`Recital17-19`); what it stands for, a day or a programme, is
+  not known. Round 3's partials stretch
   differently. Its file names say "Chamber" (a venue's or a session's label; MAESTRO's CSV lists solo works), so
   another room, instrument or setup is possible. Repertoire was not excluded as the cause. The hall's decay is
   alike in rounds 1 and 2; round 3's is not checked (11 decays at two bands).
@@ -73,7 +76,9 @@ One model of each microphone's signal given the MIDI (decision):
 - **e_c** is the residual.
 
 The strings vibrate once, so both microphones share every amplitude. Every part is linear in its amplitudes, except
-four: the dampers' law, the coupling's normal modes, the onset offsets, and the residual's heavy tails.
+four: the dampers' law, the coupling's normal modes, the onset offsets, and the residual's heavy tails. The normal
+modes and the offsets set the columns before a solve; the dampers' level term takes its envelope from the previous
+solve's amplitudes (one fixed-point step per training step); the tails are the Student-t weights between solves.
 
 **Per key** (the scaffold: set by the key alone)
 - **What it has** (`grown_synth.md` 9, 14.3, 15.2):
@@ -86,8 +91,10 @@ four: the dampers' law, the coupling's normal modes, the onset offsets, and the 
     numbers of that kind of their departure squared plus their posterior variance, and each number's posterior
     variance comes from the objective's curvature at it (a diagonal Laplace estimate). This is the strike prior's
     EM applied to the numbers. Maximising over the numbers and the width together has no optimum (the width goes to
-    zero with every number at piano A's), which is why. Where the music carries nothing about a number, the prior
-    keeps it in place.
+    zero with every number at piano A's), which is why. The diagonal understates the posterior variance where
+    numbers trade (a partial's power against the path, a decay factor against the tail), so the widths come out
+    narrow and the priors tight toward piano A: the safe side. The curvature's cost is not timed (3). Where the
+    music carries nothing about a number, the prior keeps it in place.
   - The danger is a number that takes up another part's sound, for example a key's decay taking the hall's tail.
     That danger is checked on known answers (step 1).
   - A key's numbers making up for piano A's inner structure as best they can is the fit doing its job.
@@ -97,9 +104,9 @@ four: the dampers' law, the coupling's normal modes, the onset offsets, and the 
     group pulled toward none, and one offset per piece for its overall pitch; an inharmonicity per key and session;
     and a shift per partial, pulled toward that law. A cluster's modes move together. The player uses the session's
     tuning.
-    - Run (4.0): within a round, each key's tuning moves between pieces by about 0.5 cents rms within a recital
-      group and 0.9 between groups, beyond the measure's noise (profiles 1.36 and 1.53 cents rms apart, against
-      1.26 for two estimates of one tuning), while the overall pitch moves by up to 2 cents.
+    - Run (4.0): within a round, each key's tuning moves between pieces by about 0.9 cents rms between recital
+      groups (profiles 1.53 cents rms apart against 1.26 for two estimates of one tuning: measured) and perhaps 0.5
+      within a group (1.36 against 1.26: a hint), while the overall pitch moves by up to 2 cents.
     - Each key's tuning offset (the median deviation of its first four kept partials, against Pianoteq's tuning)
       sits within about 2 cents of Pianoteq's in the middle; in the bass up to +8 cents off, at the top up to -12.
       This is an offset per key, not a match of the partials one by one.
@@ -136,20 +143,33 @@ four: the dampers' law, the coupling's normal modes, the onset offsets, and the 
     (`grown_synth.md` 11, step 4d);
   - a hall given by a few numbers per band leaves its waveform in the residual (15.10).
 
+  **Its form and prior** (decision). Two parts:
+  - the direct part: the first 30 ms, free, with the energy gauge below. 30 ms covers the direct sound and a
+    microphone's first reflections (mine); its resolution is about 33 Hz, so it holds the register's shared early
+    colour, not a per-key one;
+  - the tail: the rest, free per sample under a Gaussian prior whose variance per octave band decays from the
+    direct part on at the session's T60 (the form the planted halls of 4.0 have, `u1_hall/drr.py`). Where no
+    partial sounds, the prior holds the tail at zero; where one does, the tail takes its colour.
+
   This reverses rule 3 of `grown_synth.md` 15.3: "A free response of 2 s resolves 0.5 Hz and would reshape every
-  partial on its own, so it would take up the piano's errors and be called the room." The danger stands. A
-  partial's power and the path's value at its frequency trade against each other, and only the priors set the
-  split:
-  - where a register's partials lie apart, the path can take up a key's own error;
-  - where two keys' partials coincide within its resolution (0.33 Hz), it cannot hold both keys' colours, and the
-    hall's colour goes into the keys' numbers. One noise-tail hall colours a partial by 4.5 dB sd at +3 dB
-    direct-to-reverberant and 2.0 at +10 (`runs/grown/stats/lab/hall_colour.txt`); MAESTRO reads like +2 to +8 dB
-    at 0.5-4 kHz (4.0). How much the responses of keys within a register differ on the Yamaha is not measured.
+  partial on its own, so it would take up the piano's errors and be called the room." The danger stands, and it
+  differs by part (mine):
+  - the tail resolves 0.33 Hz. Each key's partials sit at their own frequencies, so the tail can take each key's
+    own tail colour at its partials, and with it the late part of a key's error (a decay factor against the tail's
+    level at that frequency). Two keys' partials within 0.33 Hz of each other, mainly fifths and fourths in the
+    bass, share one value. One noise-tail hall colours a partial by 4.5 dB sd at +3 dB direct-to-reverberant and
+    2.0 at +10 (`runs/grown/stats/lab/hall_colour.txt`); MAESTRO reads like +2 to +8 dB at 0.5-4 kHz (4.0). That
+    colour goes into the path, not the keys;
+  - the direct part is one per register. What differs between a register's keys in the direct and early sound (the
+    source's position, the early reflections) cannot go into it and lands in the keys' per-partial numbers. How
+    large that is on the Yamaha is not measured.
 
   Step 1a reads the path against the hidden response per frequency, and 1b reads how much of a wrong inner
   structure lands in the path.
 - **A gain per piece and microphone**, with a prior toward one (decision). It is cheaper to have than to test
   whether MAESTRO's levels moved between pieces (U7).
+- **A mean onset delay per key** (7-15 ms on MAESTRO, `interactions.md` 3): the action and the recording chain.
+  Each strike's offset is searched around it (per strike, below).
 - **Per key and partial, a departure of the right microphone's gain from what the register's response gives**,
   pulled toward none. MAESTRO's two channels are less alike than any model's: coherence 0.55-0.59 at 0.5-4 kHz
   (`interactions.md` 3).
@@ -169,26 +189,32 @@ four: the dampers' law, the coupling's normal modes, the onset offsets, and the 
 
   A coupling that is smooth in frequency could not hold those swings.
 
-**Context** (zero for a note alone; set by the MIDI). Each row enters with its size free.
+**Context** (set by the MIDI; zero for a note alone, except the dampers and the noises, which act on a lone note's
+release too). Each row enters with its size free.
 
 | part | form | in training | in the player |
 |---|---|---|---|
-| dampers | a rate after the note-off and under CC64, with a term that grows with the string's level (the half-pedal's amplitude limiting); the delay before landing; sostenuto as a latch; keys without dampers | the rate as a smooth function of CC64 per register; the level term, with a prior toward zero; the delay; a rate per key that may go to zero | as trained |
+| dampers | a rate after the note-off and under CC64, per key and, where Pianoteq's release takes show it, per partial (its damper sits at 1/6.3 of the string, so partials near its nodes damp differently); a term that grows with the string's level (the half-pedal's amplitude limiting); the delay before landing; sostenuto as a latch (98 events in 60 pieces of 2018, `runs/plan_checks/pedal_count/soft_count.txt`); keys without dampers (above MIDI 91 on Pianoteq) | the rate as a smooth function of CC64 per register; the level term, with a prior toward zero, its envelope taken from the previous solve's amplitudes, one fixed-point step per training step (decision); the delay; a rate per key that may go to zero | as trained |
 | coupling | each sounding partial, with the open strings' partials within 3 Hz of it, is one coupled system through the bridge's admittance. The strike drives its own string, and the system's normal modes carry the sound, so the open strings' ring and the struck partial's changed decay come from one form | the admittance (above) | as trained |
-| halo | at each strike, the knock reaches every open string through the admittance and gives its modes random amplitudes | their expected energy per coefficient enters the residual's variance; its law in frequency is learned | random amplitudes drawn on the open keys' modes |
-| soft pedal | the strike prior at the CC67 value, between the scaffold's una corda and normal patterns | the interpolation per partial | as trained |
-| re-strike | the superposition is already in the model; a contact term adds random energy on the struck key's modes for the first 150 ms of a re-strike of a ringing string | its expected energy in the residual's variance; its law | random amplitudes drawn on the struck key's modes |
-| noises | pedal events (few) and damper events (one per note-off): one waveform per kind and register | columns: the waveform and a gain per event, with a learned variance | the waveform at its mean gain |
+| halo | at each strike, the knock reaches every open string through the admittance and gives its modes random amplitudes; 30-45 dB under the struck note (read, `interactions.md` 4), the level of the coupling's ring (30-37 dB under, 15.10), so only frequency selectivity tells the two rows apart: that is what 1c's unrelated pair tests | their expected energy per coefficient enters the residual's variance; its law in frequency is learned | random amplitudes drawn on the open keys' modes |
+| soft pedal | the strike prior at the CC67 value, between the scaffold's una corda and normal patterns. CC67 is graded in 2018: every piece uses it, 121 distinct values, 78 % of 386,434 events between 10 and 110 (run, `runs/plan_checks/pedal_count/soft_count.txt`) | the interpolation per partial | as trained |
+| re-strike | the superposition is already in the model (on MAESTRO the fundamental follows it by up to ±5 dB, the highs change 0.27 dB, 2 % of blows are odd: `interactions.md` 3); a contact term adds random energy on the struck key's modes for the first 150 ms of a re-strike of a ringing string (decision: its form and the 150 ms are cited nowhere, and the one measurement says the part beyond superposition is small, so it is expected near zero) | its expected energy in the residual's variance; its law | random amplitudes drawn on the struck key's modes |
+| noises | pedal events (a crossing of CC64 through 64, up or down: decision) and damper events (one per note-off; the key-release noise falls with it): one waveform per kind and register, 100 ms long (decision). No size is on record (`interactions.md` 4). Pianoteq's renders carry damper, pedal and key-release noises (the preset in `data/pianoteq/steinway_d_dry/config.json`: Damper Noise 0 dB, Pedal Noise and Key Release Noise -3 dB) | columns: the waveform and a gain per event, with a learned variance | the waveform at its mean gain |
 | generic open strings | every key whose dampers are up and that is not struck: free energy at each of its partials, per register, band and pedal state | its expected energy in the residual's variance | random amplitudes drawn on the open keys' modes |
 | generic pedal decay | per key and partial, a free factor on the decay while the sustain pedal is down | the factor, with a prior toward 1 | as trained |
 
 Sources for the table:
 - the effects and their sizes: `interactions.md` 1-4;
 - the ring is made of the open key's own modes (`grown_synth.md` 15.10);
-- the pedal changes a struck note's own partials, both ways (`interactions.md` 2);
-- a string mode responds only within about 1 Hz of its frequency, so 3 Hz is a margin; 3 Hz is also the reach
-  `interactions.md` 2 uses for "coinciding" partials;
+- the pedal changes a struck note's own partials, both ways (`interactions.md` 2); with the resonance at 0 it changes
+  nothing (`runs/grown/stats/lab/lab_pedal.txt`), so on `render_off` the generic pedal factor must come out at 1;
+- the reach of 3 Hz (decision): a string mode of bandwidth 0.15-1 Hz (`interactions.md` 4) driven 3 Hz off resonance
+  responds 16-32 dB below on-resonance (mine), so a ring 30-37 dB under the struck note on resonance (15.10) is 46-69
+  dB under at 3 Hz, below the halo's 30-45 dB. Beyond 3 Hz what is left is the halo's to hold. 3 Hz is also the
+  reach `interactions.md` 2 uses for "coinciding" partials;
 - under a part-pressed pedal, a released note drops 18 dB below CC 40 and 5 dB from CC 64 on (`interactions.md` 3).
+  On MAESTRO the damper's own rate shows only in the direct sound's first tens of ms, before the room's -31 dB/s
+  takes over (`interactions.md` 3), so the damper row is read through the path.
 
 Decisions in the table:
 - **The physical rows and the generic ones are both in** (go wide, 1). The generic rows hold whatever the physical
@@ -199,6 +225,14 @@ Decisions in the table:
   `interactions.md` 4), and 33 % of MAESTRO's 7.04 M strikes have CC64 between 10 and 110 at their note-on (run,
   `runs/plan_checks/pedal_count`). Adding the term is cheaper than testing whether it is needed, and the evidence
   sets its size.
+- **A physical row and its generic twin are also read one at a time.** The halo and the generic open strings explain
+  the same energy on the open keys' modes; the coupling's changed decay and the generic pedal decay likewise. Fitted
+  together, the evidence's split between them is set by their parametrisation and priors, not by physics, so an
+  empty physical row beside a full generic one can be collinearity. In 1c and in step 2 each pair is also fitted one
+  row at a time, and when both are in, the generic row is the remainder, with a penalty toward zero (decision).
+- **Duplex and aliquot strings** ring at frequencies no bank mode has. The Yamaha has them; Pianoteq's renders have
+  Duplex Scale Resonance on (the preset). By the rule on partials the scaffold lacks (per key, above) they stay in
+  the residual.
 
 **Per strike**
 - **The struck modes' complex amplitudes**, integrated out under the prior in training.
@@ -211,11 +245,12 @@ Decisions in the table:
     the table in the median, worse on 8 of 13 keys (run, 4.0). On Pianoteq the adapted prior is piano A's own.
   - The prior's spread is far wider than one velocity's takes. It is fitted over all velocities, and its
     clusters are independent.
-- **An onset offset** within ±15 ms of the key's mean delay, per strike. A strike's sound scatters by 4-6 ms
-  against its MIDI time, on a delay of 7-15 ms (`interactions.md` 3). It is searched between solves (decision): for
-  each strike, a grid of offsets on its own columns against what the solve leaves with the other strikes fixed. The
-  column's derivative in the offset is analytic for the modes, but the likelihood in the offset has local optima
-  at the high partials' periods, so a gradient alone would stay where it starts. Its cost is not timed (step 0).
+- **An onset offset** within ±15 ms of the key's mean delay (per session, above), per strike. A strike's sound
+  scatters by 4-6 ms against its MIDI time, on a delay of 7-15 ms (`interactions.md` 3). It is searched between
+  solves (decision): for each strike, a grid of offsets on its own columns against what the solve leaves with the
+  other strikes fixed. The column's derivative in the offset is analytic for the modes, but the likelihood in the
+  offset has local optima at the high partials' periods, so a gradient alone would stay where it starts. Its cost
+  is not timed (step 0).
 
 **The residual** (e_left, e_right) is modelled per coefficient of an orthogonal lapped transform (the MDCT): frames
 of 2048 samples (85 ms) every 1024 (decision). Reasons:
@@ -267,7 +302,12 @@ error) or the noise.
     context too, which the rows of 2 are meant to hold.
 - **The reading** is the held-out pieces' log-likelihood in bits per sample, by region (attacks, between strikes,
   pedal up, pedal down). It is the objective itself, not a new measure, and with an orthogonal transform it is per
-  sample (2, the residual).
+  sample (2, the residual). The strikes' amplitudes are solved on the held-out piece too, so without the
+  log-determinant (below) the bits would be an in-sample fit of about 100,000 columns per 142 s of music: at 2-7
+  bits per column, 0.03-0.1 bits per sample (mine), the size of the bank's margin over a backward predictor
+  (`state.md` 3). So the reading includes the per-strike blocks' estimate of the log-determinant, and step 0 reads
+  that term's size per sample on a held-out piece. Compared without it, row sets with more columns always read
+  better.
 - **The amplitudes** come from the posterior mean by conjugate gradients, exact in the time domain
   (`pianonn/grown_ctx.py`; it matches a brute-force solve to 1e-6, `grown_synth.md` 15.8). The solve moves to the
   GPU:
@@ -294,7 +334,8 @@ error) or the noise.
   weights, not only the strike prior: frequencies and rates through the columns' norms and overlaps, and the
   residual's laws through W. Without it the amplitudes soak up part of the noise, so κ and the noise come out low
   (the bias of maximum likelihood against restricted maximum likelihood, known). The per-strike blocks give a
-  block estimate of the term for every parameter; step 0 reads the gradients with it and without it.
+  block estimate of the term, for every parameter's gradient and for the value the reading needs; step 0 reads the
+  gradients with it and without it, and the term's size per sample on a held-out piece.
 - **The update**: Adam on batches of pieces (decision). Adam copes with the noise that batches add, and its
   per-parameter scaling covers the reason iRprop- was taken in `grown_synth.md` 8 (gradients that differ by orders
   of magnitude); the sign-only steps of `cmd_tune` are dropped.
@@ -312,8 +353,8 @@ error) or the noise.
     start is untried. At k = 20 a step takes 0.3-0.7 s per minute; at k = 200, 2.6-6.3 s. Step 0 measures k.
   - **Memory**: a 702 s piece takes 8 GB, so long pieces are cut into stretches.
   - **Not timed yet**: k under the residual's weights, the Student-t reweighting, the onset search per strike, the
-    per-strike posterior blocks and the preconditioner, and the coupled normal modes, which change at every step
-    (U6).
+    per-strike posterior blocks and the preconditioner, the diagonal curvature for the prior widths (2), and the
+    coupled normal modes, which change at every step (U6).
   - One pass over round 1 (18.9 h) takes about 19 min at the target, 5-13 min at k = 20 and 50-120 min at k = 200.
   - The run of 39 steps in 86 min (`runs/grown/step3/tune_n54`) rebuilt everything at every step through a
     per-sample filter on the CPU.
@@ -342,10 +383,11 @@ Four assumptions, and then two points of a review of the plan, could be tested w
   - What was run: the solve's operator (`grown_ctx.Design`) in torch, checked against numpy to 3e-7.
   - Result: on pieces of 142 and 702 s, 26 and 8.3 ms per minute per iteration. With 8 registers, the path and
     the weights in an STFT of 2048 / 512: 31 and 13 ms.
-  - The CPU reference in that script (0.72-0.77 and 0.43-0.45 s per minute, "x30" and "x54") was timed with torch
-    loaded next to numpy, which slowed numpy about fivefold. Timed alone, the CPU takes 0.12-0.18 s per minute on
-    the 142 s piece (`u6_gpu_speed/cpu_warm.txt`), as 15.8 had it, so the GPU is about 5-7 times faster there. The
-    702 s piece was not timed again.
+  - The CPU reference in that script (0.72-0.77 and 0.43-0.45 s per minute, "x30" and "x54") does not reproduce.
+    Timed again, the CPU takes 0.12-0.18 s per minute on the 142 s piece, with or without torch imported
+    (`u6_gpu_speed/cpu_warm.txt`, `cpu_torch.txt`), as 15.8 had it, so the GPU is about 5-7 times faster there. The
+    cause of the slow figures is not established; the tuning search's FFTs were probably running on the CPU at the
+    time (its outputs are dated 15:51-15:53, U6's 15:49). The 702 s piece was not timed again.
   - What it leaves out: what 3 lists as not timed.
   - Changed: the speed figures in 3.
 - **U8, one instrument and one tuning in 2018: fails as stated.**
@@ -355,8 +397,10 @@ Four assumptions, and then two points of a review of the plan, could be tested w
   - Overall pitch re Pianoteq: R1 +0.8 (pieces -0.2 to +1.9), R2 +3.2, R3 +2.4 cents.
   - Each key's tuning profile, with the overall pitch removed, between two pieces of one round: 1.36 cents rms
     within a recital group (n 350 pairs), 1.53 between groups (n 2341), against 1.26 for two estimates of one
-    tuning. So the tuning moves within a round by about 0.5 cents rms within a group and 0.9 between groups. The
-    round profiles are 1.6-2.4 cents rms apart.
+    tuning. So the tuning moves within a round by about 0.9 cents rms between groups (a 47 % excess of variance
+    over 2,341 pairs: measured) and perhaps 0.5 within a group (16 % over 350 pairs that share pieces: a hint). A
+    recital group is a file-name label; what it stands for is not known. The round profiles are 1.6-2.4 cents rms
+    apart.
   - Round 3's stretch pattern (the deviations' slope against n^2, per key) correlates 0.51 with rounds 1 and 2.
     Seven random round-1 pieces correlate 0.78-0.95 with the rest of round 1. Round 3's file names say "Chamber",
     and MAESTRO's CSV lists solo works (Berg, Scriabin, Chopin, Bach, Brahms, Beethoven, Mozart). Another room,
@@ -369,6 +413,9 @@ Four assumptions, and then two points of a review of the plan, could be tested w
     together give 2.30 / 1.82 / 1.40 s at 250 Hz / 1 kHz / 4 kHz, close to the record's 2.3 / 1.75 / 1.5.
   - Round 3 has 11 decays at two bands (n 7 and 5): too few to tell another room with a similar T60. Its hall is
     unchecked.
+  - In the early reading (below), round 2 at 4 kHz reads +6.9 against round 1's +2.9 (n 17 and 47; about three
+    standard errors from the 10-90 % spreads, mine); the other bands agree. A hint that round 2's setup differs at
+    the top.
   - What it cannot see: whether the waveform repeats.
 - **The direct-to-reverberant ratio** (a point of the review): on the scale of a planted hall, about +2 dB at 500 Hz, +6
   at 1-2 kHz, +8 at 4 kHz, and over +10 at 125-250 Hz.
@@ -376,8 +423,8 @@ Four assumptions, and then two points of a review of the plan, could be tested w
     on the same 400 decays.
   - Known answer: Pianoteq's dry renders of the same MIDI at the same decays, through a planted hall (a direct
     impulse and a noise tail with 2018's T60 per band). The planted ratios 0, +3, +6 and +10 dB read in order in
-    every band, but 6-10 dB under what a steady source would give: the notes decay before the stop and the
-    dampers take time. So MAESTRO's readings are placed on the planted ones, not converted by formula
+    every band, but 3-12 dB under what a steady source would give, by band and level: the notes decay before the
+    stop and the dampers take time. So MAESTRO's readings are placed on the planted ones, not converted by formula
     (`u1_hall/drr.txt`).
   - MAESTRO's median early reading per band: +5.3 dB at 250 Hz, +2.4 at 500 Hz, +2.1 at 1 kHz, +2.9 at 2 kHz, +3.8 at
     4 kHz (n 127, 214, 179, 151, 64). The spread per decay is wide (10-90 % about 8 dB).
@@ -391,18 +438,21 @@ Four assumptions, and then two points of a review of the plan, could be tested w
 core exists (4.0).
 - It is checked against the CPU solve on that solve's test passage (to 1e-6).
 - It is timed per minute of music on round-1 pieces, whole and cut into stretches.
-- Built and timed with it: the per-strike posterior blocks and the preconditioner by probing (3), and the onset
-  search per strike.
+- Built and timed with it: the per-strike posterior blocks and the preconditioner by probing (3), the onset
+  search per strike, and the diagonal curvature for the prior widths (2).
 - Read on a few steps:
   - k, the number of iterations a warm start needs under the residual's weights;
   - the gradient at k iterations, against the gradient at a full solve (U14);
   - the gradient with the blocks' estimate of the log-determinant's term, against without it, for every kind of
-    parameter (U5).
+    parameter (U5);
+  - the blocks' estimate of the log-determinant per sample on one held-out piece (3, the reading).
 
 **What the result changes**:
 - If a step takes well over the target, the check runs use part of round 1. The model stays the same size.
 - If the gradient at k strays, k goes up, or the solve gets a better preconditioner, before anything trains on it.
 - If the log-determinant's term moves a kind of parameter's gradient, the training keeps the blocks' estimate of it.
+
+**Result**: `docs/two_stage_plan_results.md`, step 0 (with the rows of 2).
 
 ### Step 1: known answers on Pianoteq
 
@@ -419,32 +469,39 @@ step is where it meets that result.
 Common to all four fits:
 - the whole model of 2;
 - the MIDI times moved by MAESTRO's onset scatter;
-- the render passed through a known stereo hall with a response per key, alike within a register but not equal:
-  decaying noise at 2018's T60 per band (4.0), at a direct-to-reverberant ratio per band that reads like MAESTRO's
-  on P4 (4.0: about +2 dB at 500 Hz, +6 at 1-2 kHz, +8 at 4 kHz, +10 or more at 125-250 Hz). So the eight
-  registers are an approximation here, as on MAESTRO.
+- the render passed through a known stereo hall with a response per key, alike within a register but not equal,
+  in both parts (decision): a direct impulse with a few early reflections at 5-30 ms whose delays and gains move
+  along the register, and a noise tail decaying at 2018's T60 per band (4.0), at a direct-to-reverberant ratio
+  per band that reads like MAESTRO's on P4 (4.0: about +2 dB at 500 Hz, +6 at 1-2 kHz, +8 at 4 kHz, +10 or more
+  at 125-250 Hz). The per-key difference in the direct part is what a register's path cannot hold (2); with the
+  difference in the tail alone, the test below would pass without meeting it. So the eight registers are an
+  approximation here, as on MAESTRO.
 
 **1a. Resonance off, right inner structure, known changes.** The scaffold the fit starts from has every adapted
 number (tuning, inharmonicity, partial shifts, decay factors, strike levels, attack gains) changed by a known random
 amount on two thirds of the keys. The other third is left at the true values.
 - **What must come back**:
   - each changed number, in that number;
-  - the unchanged keys' numbers, moved by no more than the planted hall's colour explains. That colour is known
-    here: each key's response against its register's mean response, at each of its partials. It is computed before
-    the run and sets the expected movement per number (rule 6 of 15.3). Movement beyond it is a number taking up the
-    hall, the dampers or the onset scatter;
+  - the unchanged keys' numbers, moved by no more than the planted hall's direct and early colour explains: each
+    key's direct part (the first 30 ms) against its register's mean direct part, at each of its partials. The
+    tail's colour is the path's to take (2), so it is not allowed for. The expectation is computed before the run,
+    per number (rule 6 of 15.3). Movement beyond it is a number taking up the hall's tail, the dampers or the onset
+    scatter, or the path failing to take its colour;
   - the path against the hidden responses per frequency, not only its T60 and direct-to-reverberant ratio: where
     it departs from the register's mean response, which keys' error it holds;
-  - coupling, the halo and the generic rows near zero, since the render has no resonance. Dampers, soft pedal and
-    the contact term are Pianoteq's own and need not be zero;
+  - coupling, the halo and the generic open strings near zero, since the render has no resonance, and the generic
+    pedal factor at 1 (the pedal changes nothing with the resonance at 0, `lab_pedal.txt`). Dampers, soft pedal, the
+    contact term and the noises are Pianoteq's own and need not be zero (its preset renders damper, pedal and
+    key-release noises);
   - the damper rate, against Pianoteq's release takes (`pianoteq.md` 2);
   - each strike's partial energies, within about 1 dB of the takes (the reading of 15.9).
 - **A miss** is fixed in the code or the form here, where the answer is known.
+- **Result**: `docs/two_stage_plan_results.md`, step 1a.
 
 **1b. Resonance off, wrong inner structure.** As 1a, but each partial's inner pattern is taken from a neighbouring
 key.
-- Coupling, the halo and the generic rows must stay near zero. This check holds the hard part: per-key error that
-  looks like context.
+- Coupling, the halo and the generic open strings must stay near zero, and the generic pedal factor at 1. This check
+  holds the hard part: per-key error that looks like context.
 - A row that fills up is taking per-key error. It is dropped or given a narrower form before MAESTRO; the generic
   rows are first in line.
 - Also read:
@@ -453,12 +510,17 @@ key.
   - how much of the wrong inner structure lands in the path (its departure from 1a's path);
   - the player from these numbers against Pianoteq's own single notes, the reading of 14.3, beside 1a's player.
     That is what a wrong inner structure costs the played sound, in one kind of error (U4, U12).
+- **Result**: not run; `docs/two_stage_plan_results.md`.
 
 **1c. Resonance on, right inner structure.**
 - The coupling and halo learned from the music are run on the lab's held-key case. They must give its ring: +27 to
   +36 dB over the two notes alone for the three related pairs, about +5 dB for the one unrelated pair
-  (`grown_synth.md` 15.10). The fit never sees the lab case.
+  (`grown_synth.md` 15.10). The fit never sees the lab case. The unrelated pair is what separates the halo from the
+  coupling, since their levels are alike (2).
+- Also fitted one row at a time: coupling without the generic pedal decay and the reverse, the halo without the
+  generic open strings and the reverse (2, the collinearity rule), each read on the lab case too.
 - A miss means the coupling's form changes.
+- **Result**: not run; `docs/two_stage_plan_results.md`.
 
 **1d. A differently set piano** (spec v2's D, `docs/grown_training_spec_v2.md` at 8dffca3; `grown_synth.md` 15.10,
 "what would settle the middle"). Pianoteq's Steinway D with its unisons and hammer set differently, rendered as
@@ -467,7 +529,8 @@ The fit starts from the first piano's scaffold, as on MAESTRO, with the resonanc
 - Read: the trained player against the second piano's own single notes, the reading of 14.3, beside the first
   piano's player against the same notes. That is a measured cost of a scaffold from another piano, where 1b's
   neighbour-key structure is only a stand-in.
-- Also read: coupling, the halo and the generic rows near zero, as in 1b.
+- Also read: coupling, the halo and the generic open strings near zero and the generic pedal factor at 1, as in 1b.
+- **Result**: not run; `docs/two_stage_plan_results.md`.
 
 **What step 1 leaves out**:
 - the Yamaha's own kind of per-key error (1d comes nearest);
@@ -500,12 +563,14 @@ after, as sessions of their own, starting from round 1's per-key numbers.
 **What the result changes**:
 - a T60 far from the hall's, or a path that fails on held-out pieces, changes the path's form (length, registers,
   per piece);
-- per-group tuning departures well beyond 4.0's 0.5-0.9 cents mean round 1 is split into sessions;
+- per-group tuning departures well beyond 4.0's 0.9 cents mean round 1 is split into sessions;
 - a row the evidence does not keep is dropped;
-- if a generic row stays large while a physical row stays empty, that physical form is missing what the music has,
-  and the generic row's shape says where;
+- if a generic row stays large while a physical row stays empty when the two are fitted one at a time (2, the
+  collinearity rule), that physical form is missing what the music has, and the generic row's shape says where;
 - if the player does not rank above the Pianoteq player, the free-run alarm and the held-out bits by region are read
   for where it goes wrong. The ear does not say why.
+
+**Result**: `docs/two_stage_plan_results.md`, step 2 (a check run).
 
 ## 5. Decisions in one place
 
@@ -513,20 +578,20 @@ after, as sessions of their own, starting from round 1's per-key numbers.
 |---|---|---|---|
 | D1 | 2018 first, round 1 first; a session is a round | the same MIDI exists as Pianoteq renders, resonance on and off; the hall's T60 was measured on 2018; the tuning and round 3's stretch differ by round (4.0) | none needed: the owner left the year open |
 | D2 | every number pianos differ in adapts, with a prior toward piano A's; per partial, not only per key; the inner structure stays; each kind's prior width by EM with a diagonal Laplace estimate of each number's posterior variance | the rule in 2; the owner's rule; a joint maximum over numbers and width does not exist | step 1a and 1b |
-| D3 | the path as 8 register responses of 3 s per microphone; a right-microphone departure per key and partial; fixed gauges | the hall's T60; one source position per register; it reverses 15.3's rule 3, whose danger 1a and 1b read | the path against the hidden responses (1a, 1b); the residual by key within a register; the held-out pieces |
+| D3 | the path as 8 register responses of 3 s per microphone, each a direct part of 30 ms with a set energy and a tail under a prior whose variance decays at the T60; a right-microphone departure per key and partial; fixed gauges | the hall's T60; one source position per register; it reverses 15.3's rule 3, whose danger 1a and 1b read; the tail's colour goes to the path, the direct part's per-key colour to the keys (2) | the path against the hidden responses (1a, 1b); the residual by key within a register; the held-out pieces |
 | D4 | the residual per MDCT coefficient (2048, hop 1024): predicted variance, 2 x 2 across microphones, Student-t | an orthogonal transform keeps the priors' weight and gives bits per sample; 2, the residual | the held-out bits by region; the 43 ms steps against the attacks |
 | D5 | no tracking | tracking takes model error and context alike | none planned |
 | D6 | EM with per-strike posterior blocks for the strike prior, and the blocks' estimate of the log-determinant's term for every parameter | the full log-determinant is costly; the blocks have to be built (no closed form with the path) | U5; step 0 |
 | D7 | Adam on batches of pieces | a noisy objective; its per-parameter scaling covers iRprop-'s reason; sign steps dropped | step sizes set on step 1's fits |
 | D8 | tuning starts from a spectral search per key and piece | a time-domain gradient sees about one over the note's length | none planned |
-| D9 | the hall is the player's last stage, switchable | the target is the recording; switched off, part of its colour stays in the keys (1) | the owner |
-| D10 | physical and generic context rows, both in | go wide; the generic rows hold what the forms miss | step 1b |
+| D9 | the hall is the player's last stage, switchable | the target is the recording; switched off, the per-key colour of the direct and early sound stays in the keys (1, 2) | the owner |
+| D10 | physical and generic context rows, both in; each physical row and its generic twin also fitted one at a time, the generic one the remainder with a penalty | go wide; the generic rows hold what the forms miss; fitted together, their split is set by priors, not physics (2) | steps 1b, 1c |
 | D11 | random rows integrated out in training, drawn in the player | as columns, ~10^8 per hour of music | none planned |
 | D12 | coupling within 3 Hz | a string mode's bandwidth is 0.15-1 Hz | the admittance's fit at the edge of the reach |
 | D13 | coupling and halo through one bridge admittance: 64 board modes below about 1.4 kHz, smooth above | the coupling is modal and swings ±10-15 dB (`interactions.md` 4) | the evidence's use of the modes |
 | D14 | one MAESTRO training, with every part | the owner's point on confounding (1, my reading of it); the ear does not diagnose a part-built player | none planned |
 | D15 | the player's strike is piano A's table strike, with each partial's power from the adapted prior | prior draws read 6.5 dB against the table's 4.2; the table at the prior's powers 4.35 (4.0) | a strike model that reads like the table |
-| D16 | tuning per key and session, a departure per key and recital group, a pitch per piece | 4.0: the tuning moves 0.5-0.9 cents within a round, more between rounds; the pitch moves by piece | none planned |
+| D16 | tuning per key and session, a departure per key and recital group, a pitch per piece | 4.0: the tuning moves about 0.9 cents rms between recital groups within a round (0.5 within a group is a hint), more between rounds; the pitch moves by piece | none planned |
 | D17 | a gain per piece and microphone; a level term in the damper rate | cheaper to have than to test (U7, U10) | the evidence sets their sizes |
 | D18 | the objective is the marginal likelihood with the amplitudes integrated out (solve, then score) | spec v2 asked the owner (its 6, question 2); a likelihood only with the amplitudes averaged over (its A3) | none planned |
 | D19 | known answers on Pianoteq before MAESTRO | spec v2 asked the owner (its 6, question 4); a miss is cheap to place where the answer is known | none planned |
@@ -537,12 +602,14 @@ after, as sessions of their own, starting from round 1's per-key numbers.
 ## 6. What it rests on, untested
 
 - **U1. The hall stays the same over a session.** Its T60 does across rounds 1 and 2; round 3's is unchecked (4.0).
+  Round 2's direct-to-reverberant reading at 4 kHz differs from round 1's (4.0): a hint of a change at the top.
   Whether its waveform repeats is not seen. If it does not, the path is fitted per piece, or its late part becomes
   a variance, which weakens what context can be learned against. Step 2 reads this on held-out pieces.
-- **U2. Eight register responses carry the path well enough.** Where they do not, the hall's colour goes into the
-  keys' per-partial numbers, by up to the colour's size: 4.5 dB sd at +3 dB direct-to-reverberant, 2.0 at +10, for
-  one noise-tail hall (`runs/grown/stats/lab/hall_colour.txt`). How much the Yamaha's responses differ between keys
-  of a register is not measured. Read from the residual by key within a register, and on the known answer in 1a.
+- **U2. Eight register responses carry the path well enough.** The tail's colour per key goes into the path where
+  partials do not overlap (2); what differs between a register's keys in the direct and early sound goes into the
+  keys' per-partial numbers. Its size on the Yamaha is not measured (the 4.5 dB sd of
+  `runs/grown/stats/lab/hall_colour.txt` is the tail's colour, which the path can hold). Read from the residual by
+  key within a register, and on the known answer in 1a, whose planted hall differs per key in both parts.
 - **U3. Where the struck note still sounds, context's forms do not take the Yamaha's per-key error.**
   - Once the driver is damped and other strings stay open, the ring stands out: +27 to +36 dB over what the notes
     alone leave (`grown_synth.md` 15.10).
@@ -566,8 +633,8 @@ after, as sessions of their own, starting from round 1's per-key numbers.
 - **U7. The MIDI's velocities and pedal values mean the same thing over a session.** A recording gain that moves
   between pieces is now a parameter (D17).
 - **U8. One instrument per round.** Round 3 differs from rounds 1 and 2 in its stretch, and its files are labelled
-  "Chamber" (4.0). Within a round the tuning moves by 0.5-0.9 cents rms between pieces, which the per-group
-  departures hold (2).
+  "Chamber" (4.0). Within a round the tuning moves by about 0.9 cents rms between recital groups (0.5 within a
+  group is a hint), which the per-group departures hold (2).
 - **U9. Parts that keep to their own sound on the Pianoteq twin do the same on MAESTRO.** The twin lacks the real
   hall's drift, live noise, and the Yamaha's own error. Steps 1b and 1d show how much a wrong inner structure moves
   the numbers. Nothing shows which part takes up a real hall's drift.

@@ -38,8 +38,10 @@ recording (the reset of 2026-11-11).
   building a key's inner structure from polyphonic music (the owner said so repeatedly; every attempt stalled, 3
   below; adapting the scaffold's numbers is not that); a Wave2Midi2Wave-class model trained for dozens of GPU hours
   (the owner; 3).
-- **The plan**: `docs/two_stage_plan.md` (2026-12-02; nothing of it built yet; four of its assumptions and two
-  points of a review checked before building, its 4.0).
+- **The plan**: `docs/two_stage_plan.md` (2026-12-02; four of its assumptions and two points of a review checked
+  before building, its 4.0; steps 0 and 1 built and run in part on the night of 2026-12-03, and step 2 as a 30 min
+  check run on four round 1 pieces; the results in `docs/two_stage_plan_results.md`; the path did not move from its
+  start: two faults of its solve found and fixed on 2026-12-03, `runs/two_stage/path_check`, training not yet rerun).
 
 ## 3. What holds
 
@@ -119,6 +121,9 @@ recording (the reset of 2026-11-11).
   priors, attack profile, `strike_amps`, `modal_render`), `pianonn/grown_music.py`, `pianonn/grown_ctx.py` (the
   per-piece amplitude solve); `scripts/grown_*.py` (steps 0-4, `grown_modal.py`, `grown_play.py`, `grown_listen.py`,
   `grown_lines.py`, `grown_stats.py`, `grown_unison.py`, `grown_lagfit.py`).
+- Stage 2 of the plan: `pianonn/stage2.py` (the exact stereo solve on the GPU, the objective, the onset searches),
+  `pianonn/stage2_ctx.py` (dampers, pedals, noises, the attack residual), `pianonn/stage2_rows.py` (open strings,
+  contact, halo, admittance); `scripts/stage2_*.py`; runs in `runs/two_stage/`.
 - Banks and tables: `runs/grown/step3/bank_n54` (88 keys at -54 dBFS), `runs/grown/modal/table_n54`.
 - Data: `data/maestro24k` (all years, 24 kHz); `data/pianoteq/steinway_d_dry` (4,908 isolated strikes: every key,
   12 velocities x 3 takes, pedal, una corda, releases; `docs/pianoteq.md` 2), `steinway_d_dry_music` (93 pieces of
@@ -130,6 +135,7 @@ recording (the reset of 2026-11-11).
 
 ## 6. Records
 
+- `docs/two_stage_plan_results.md`: the results of `docs/two_stage_plan.md`'s steps, by step (from 2026-12-03).
 - `docs/grown_synth.md`: the modal synth, steps 0-4, the player, MAESTRO readings, the interaction lab (7-15).
 - `docs/likelihood.md`: the per-sample route of 2026-11-28/30: CPU budget, onset timing, why free running fails,
   the LPCNet vocoder, the modal-predictor argument (16.3), the loss screen (16.5), teacher cost (17).
