@@ -42,6 +42,9 @@ recording (the reset of 2026-11-11).
   before building, its 4.0; steps 0 and 1 built and run in part on the night of 2026-12-03, and step 2 as a 30 min
   check run on four round 1 pieces; the results in `docs/two_stage_plan_results.md`; the path did not move from its
   start: two faults of its solve found and fixed on 2026-12-03, `runs/two_stage/path_check`, training not yet rerun).
+  The review of 2026-12-03 added D23-D26 to the plan (the first MAESTRO training with the per-key numbers frozen,
+  interactions only; the loop on segments with a preconditioned solve to convergence; the residual read by MIDI
+  context, and a home for what shows). The second night's brief: `scratch/night_brief_stage2.md` (local).
 
 ## 3. What holds
 

@@ -269,8 +269,20 @@ onset search off; 1a's path fault unfixed.
   less of the weird hiss on the attack that the modal has a lot of. The hiss is the attack residual (the mean of
   Pianoteq's takes less the modal sum), which the modal clip carries at the takes' level and the player with the
   learned band gains, down 4 to 7 dB with the top bands cut most (`fit.pt`, `att_logg` medians -0.44 to -0.79 in log
-  gain; run). Whether the music asks for less of Pianoteq's attack or for an attack smeared by the hall the path did
-  not have is not separable from this run (mine).
+  gain; run). The owner: the hiss is an artifact, not a wrong attack. What the residual holds
+  (`runs/two_stage/attack_resid/`, six keys, 36 takes each; run): the takes are digital silence before the onset
+  (-300 dBFS) and the residual is 93-96 % coherent across the three takes, so it is not recorded noise. It is large,
+  -2 to -12 dB of the take over the 150 ms, and on keys 69-93 it holds at -4 to -14 dB of the take for the whole
+  150 ms, 82-88 % of its energy between the bank's modes: the take's content below the fundamental (125-500 Hz,
+  which a string-mode bank has nowhere to put; it peaks at the same frequencies for every struck key from 69 to 93,
+  about 96, 126, 155, 212, 275, 320, 360 and 405 Hz, none at a string's pitch, and falls 10-16 dB in 110 ms: a fixed
+  body resonance, Pianoteq's soundboard, not the damped strings' sympathetic ring and not a hammer burst; it holds 7
+  to 41 % of the residual's energy from key 69 to 93; `low_log.txt`) and, at 4-8 kHz, the negative of the modal sum's own
+  excess: the modal sum has 5-19 dB more energy there than the take (key 93: 19 dB at 8 kHz), the splatter of some
+  fifty damped sinusoids switched on at one sample. Read (mine): the stored residual cancels that splatter only under
+  the table's own amplitudes; the player's differ (the velocity interpolation, the EM powers, the adapted numbers),
+  so the splatter and its negative no longer cancel and a broadband burst rides every attack. Turning the residual's
+  top bands down, as the fit did, removes half of the pair, which is what was heard.
 - The first attempt crashed at step 10: the onset search met tensors parked on the CPU (a device mismatch). The
   search is now off by default there, and the run saves every 5 steps.
 

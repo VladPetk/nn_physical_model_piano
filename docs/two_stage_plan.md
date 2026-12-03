@@ -358,6 +358,36 @@ error) or the noise.
   - One pass over round 1 (18.9 h) takes about 19 min at the target, 5-13 min at k = 20 and 50-120 min at k = 200.
   - The run of 39 steps in 86 min (`runs/grown/step3/tune_n54`) rebuilt everything at every step through a
     per-sample filter on the CPU.
+- **The training loop, after the first night (2026-12-03; decisions D23-D24).** The night's rung 9 took 35 s per
+  step on 15.4 min of music (`two_stage_plan_results.md`, step 2): every step solved and differentiated four whole
+  pieces, the solve ran unpreconditioned on a matrix of condition 5e11 (a cold solve 93 iterations) and hit its cap
+  of 40 iterations from step 16 on, which biases the gradient (U14: 20 warm iterations leave it off by up to 4 %
+  after a 1-cent move). The owner: "it's an implementation problem, no? Sounds incredibly slow". So:
+  - a step is a random segment of 20-30 s with a 3 s lead for the path's tail, not whole pieces; the shared numbers
+    (per key, rows, path) get a gradient of the same kind at a thirtieth of the cost, and a piece no longer has to fit
+    in memory whole;
+  - the per-strike blocks of D6 serve as the solve's preconditioner, refreshed every few steps;
+  - the solve runs to a convergence criterion, with its iteration count logged; a cap is an alarm, not a budget;
+  - one step is timed before anything trains, and every run logs the objective, the inner iterations, the step time
+    and checkpoints at an interval that loses minutes, not the run (the `fitting` skill).
+- **The residual's structure (2026-12-03; D25-D26).** Everything the rows cannot place is noise to this model, and
+  it is not noise: energy at frequencies no bank mode has; a context effect on a struck note's own partials other
+  than its decay under the pedal; any deterministic, phase-coherent context effect (every generic row is a variance
+  term, so the model can only call it random energy and the player draws random phases); anything the MIDI predicts
+  through a feature no row uses (`interactions.md` 5). The owner: "this is not actually noise of course, so does it
+  make sense to treat it as such". It makes sense only as a stage, on two conditions:
+  - the residual is read for structure against the MIDI, so that "noise" is a tested claim: its energy against the
+    predicted variance by the count of open strings, the pedal state, the time since the last release, re-strike or
+    not, beside the regions of 3. This reading is an alarm of the objective's own kind, not a new measure. 1c cannot
+    show these gaps, since Pianoteq's resonance is all on string and board modes; MAESTRO can (step 2);
+  - when structure shows, it gets a home rather than a wider variance. The homes, from narrow to wide, for the
+    plan's next revision after step 2's first reading: the noise variance made a function of the context features
+    per band (still random in the player, but it takes the bias off the other parameters); the generic row allowed
+    to put energy on any mode the instrument has, struck keys' and board modes included, not only open strings'
+    partials; a general additive term driven by the MIDI context, constrained to zero at zero context so it cannot
+    carry per-key error, read against the rows one at a time (the owner's "go wide and then see what the gradient
+    rewards"). Unmodelled structure does not stay in the residual: any parameter whose effect correlates with it
+    takes a share (the leak that 1b and 1c measure for the rows), and the player never makes it.
 
 ## 4. Steps
 
@@ -542,8 +572,29 @@ The fit starts from the first piano's scaffold, as on MAESTRO, with the resonanc
 Check runs on part of round 1, then one long training. A random tenth of the pieces is held out. Rounds 2 and 3 come
 after, as sessions of their own, starting from round 1's per-key numbers.
 
+**Order on MAESTRO (the owner, 2026-12-03; D23).** The first training keeps the scaffold's per-key numbers frozen
+(tuning, inharmonicity, partial shifts, decay factors, strike powers, attack gains) and fits only the context rows,
+the dampers and pedals, the noises, the admittance, the path and the per-piece numbers: the owner's question, "can
+you model just the interactions and not change the sound?". The per-key difference between piano A and the Yamaha
+then stays in the residual at the struck keys' partials, where the noise per channel and band comes out above 1c's:
+that gap is the per-key error's size in nats per band, a reading no other run gives. The rows are not confounded by
+it, since their evidence is the contrast between frames where a string is open and frames where it is not, and the
+per-key error does not move with that contrast; the one leak is per-key error at partials that coincide with open
+related strings under the pedal, absorbed as ring variance (1c reads it). The rows read low where the Yamaha's
+interaction shares a band with a large per-key error, since the Student-t discounts large residuals: a lower reading,
+not a wrong one. The path takes the register-average colour difference between the pianos (1). The joint training,
+per-key numbers adapting too, starts from this run's rows and path: "Individual note sounds are better in the real
+recording than Pianoteq of course. So if that is possible we do that" (the owner). D14's "one training with every
+part" becomes two, both with every part in the model.
+
 **Read** (alarms):
 - the held-out bits by region (3);
+- the residual against the predicted variance by MIDI context (3, "The residual's structure"): the count of open
+  strings, the pedal state, the time since the last release, re-strike or not. Structure here is an interaction the
+  rows do not place;
+- the noise per channel and band against 1c's (the per-key error's size, in the frozen run);
+- the share of each key's strikes with the pedal up, from the MIDI, before any row is read: only those frames carry
+  the contrast that keeps per-key error out of a row;
 - the path's T60, against the hall's measured one on 2018 (`tone_measures.md` 10);
 - the held-out pieces under the session's path, with only their per-piece numbers fitted (U1);
 - the per-piece pitch and the per-key tuning: beyond 4.0's, a sign that round 1 is not one session;
@@ -598,6 +649,10 @@ after, as sessions of their own, starting from round 1's per-key numbers.
 | D20 | the music's energy curves do not seed the scaffold | spec v2 asked the owner (its 6, question 1). Levels and decays are smooth in the objective, unlike tuning (D8); on MAESTRO the energy statistics carry the hall (`from_music.md` 9.5: worse with its hall estimate) | 1a's levels or decays slow or stuck |
 | D21 | the onset offset searched per strike between solves | the likelihood in the offset has local optima at the high partials' periods | step 0's cost |
 | D22 | step 1's planted hall at 2018's T60 and a ratio per band that reads like MAESTRO's | +3 dB was a stand-in; 4.0 placed MAESTRO on a planted scale | none planned |
+| D23 | the first MAESTRO training with the per-key numbers frozen (interactions only); the joint one from its rows and path (2026-12-03) | the owner's question ("model just the interactions and not change the sound"); it removes the confounding the plan worries about and reads the per-key error as the noise above 1c's | the owner; the noise gap's size |
+| D24 | training on random segments of 20-30 s with a 3 s lead; the per-strike blocks as the solve's preconditioner; the solve to convergence, a cap only as an alarm; one step timed first (2026-12-03) | the first night's 35 s steps on whole pieces, an unpreconditioned solve at condition 5e11 at its cap, the gradient's bias at the cap (U14) | the gradient on a segment set against the whole piece; the iteration count with the preconditioner |
+| D25 | the residual read against the predicted variance by MIDI context, on 1c and on MAESTRO (2026-12-03) | what the rows cannot place is treated as noise and is not; the reading makes that a tested claim, in the objective's own units | none needed |
+| D26 | a home for residual structure that shows (a context-dependent noise variance; the generic row on any mode of the instrument; a general MIDI-driven term at zero for zero context), in the plan's next revision, after step 2's first reading (2026-12-03) | unmodelled structure biases the parameters that can mimic it and is never played; "go wide and then see what the gradient rewards" (the owner) | step 2's residual-by-context reading: which contexts hold structure, and how much |
 
 ## 6. What it rests on, untested
 
@@ -648,7 +703,12 @@ after, as sessions of their own, starting from round 1's per-key numbers.
   table on Pianoteq (4.0). Another piano's strikes are measured in 1d; on the Yamaha only the ear tells.
 - **U13. Music fixes the bridge's 64 board modes, with their shapes along the bridge.**
 - **U14. A warm solve that stops after k iterations gives a gradient close to the converged one.** Step 0 reads
-  this.
+  this. Read (2026-12-03): 20 iterations leave it off by up to 4 % after a 1-cent move, 50 by 0.02 %; the first
+  night's training ran at a cap of 40 it hit every step (D24).
+- **U15. The rows' places suffice: what they cannot hold is small enough to be noise.** Every row puts energy on an
+  open string's partials or on the struck key's decay; anything elsewhere, or deterministic in its context, or
+  driven by a MIDI feature no row uses, is noise to the model (3, "The residual's structure"). Step 2's
+  residual-by-context reading (D25) tests it; D26 is the answer if it fails.
 
 ## 7. Not in this plan
 
@@ -661,7 +721,8 @@ after, as sessions of their own, starting from round 1's per-key numbers.
   - The path's 16 convolutions of 3 s are not timed either.
   - This comes after step 2. The model is not built with a CPU budget as a constraint, which is a risk of its own.
 - **The other nine years.** Each is a session of its own, with its per-session parts fitted again.
-- **A network for what the residual holds.**
+- **A network for what the residual holds.** Narrowed on 2026-12-03 to the homes of D26, which come after step 2's
+  first reading of the residual by context says where the structure is.
 - **The humanizer** (parked, `state.md` 5).
 
 ## 8. Open for the owner
