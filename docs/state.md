@@ -41,10 +41,16 @@ recording (the reset of 2026-11-11).
 - **The plan**: `docs/two_stage_plan.md` (2026-12-02; four of its assumptions and two points of a review checked
   before building, its 4.0; steps 0 and 1 built and run in part on the night of 2026-12-03, and step 2 as a 30 min
   check run on four round 1 pieces; the results in `docs/two_stage_plan_results.md`; the path did not move from its
-  start: two faults of its solve found and fixed on 2026-12-03, `runs/two_stage/path_check`, training not yet rerun).
+  start: two faults of its solve found and fixed on 2026-12-03, `runs/two_stage/path_check`).
   The review of 2026-12-03 added D23-D26 to the plan (the first MAESTRO training with the per-key numbers frozen,
   interactions only; the loop on segments with a preconditioned solve to convergence; the residual read by MIDI
   context, and a home for what shows). The second night's brief: `scratch/night_brief_stage2.md` (local).
+  The second night (2026-12-03/04, the results doc): on the known answers the path learns slowly and the free decays
+  take the room tail; the rows neither see Pianoteq's resonance nor help; the coupling is not in the solve. On MAESTRO
+  the frozen-key run put the path near the session's and the per-key error into kappa; the joint run gained 0.56-0.72
+  bits/sample on the held-out piece. The rows cost it 0.36, trade with the per-key numbers, and the contact row's
+  variance drowns a player. Step 1b: a wrong inner structure goes into kappa and the path's first 30 ms, not the
+  rows. Step 1d not run.
 
 ## 3. What holds
 

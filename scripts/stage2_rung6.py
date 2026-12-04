@@ -734,6 +734,7 @@ def neighbour_bank(models):
         n = k + 1 if (k + 1) in models else k - 1
         mn = models[n]
         new = _c.deepcopy(m)
+        new.own = m                     # the key's own model (the attack tables index its modes; 2026-12-04)
         f, rate, cl, C0 = [], [], [], {}
         Qv = {v: [] for v in m.Q}
         for c in np.unique(m.cluster):

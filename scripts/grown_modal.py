@@ -71,12 +71,13 @@ def cmd_fit(a):
         resid = np.zeros((len(vels), nt, L), np.float32)
         expl = []
         for i, c in enumerate(allc):
-            y = gf.modal_render(m, A[i // nt, i % nt], T, on)
+            y = gf.modal_render(m, A[i // nt, i % nt], T, on, rise=a.rise_ms * 1e-3)
             r = c.y - y
             resid[i // nt, i % nt] = (r[on - LEAD:on - LEAD + L] * win).astype(np.float32)
             sl = slice(on + int(0.2 * SR), T - int(0.05 * SR))
             expl.append(10 * np.log10(np.mean(r[sl] ** 2) / np.mean(c.y[sl] ** 2)))
-        np.savez(path, vels=np.array(vels), A=A.astype(np.complex64), resid=resid, damp=np.array(damp[key]))
+        extra = {"rise_ms": np.array(a.rise_ms)} if a.rise_ms > 0 else {}      # the onset rise the residual was taken under
+        np.savez(path, vels=np.array(vels), A=A.astype(np.complex64), resid=resid, damp=np.array(damp[key]), **extra)
         print(f"key {key} ({a.set}): {m.K} modes, {len(allc)} strikes; the clean take minus the modal sum over 0.2 s to the end: "
               f"{np.median(expl):.1f} dB re the take (worst {np.max(expl):.1f}); {time.perf_counter() - t0:.0f} s", flush=True)
 
@@ -84,7 +85,10 @@ def cmd_fit(a):
 def load_table(a, key, drop=(), soft=False):
     z = np.load(os.path.join(table_dir(a), f"{'soft_' if soft else ''}key{key}.npz"))
     keep = ~np.isin(z["vels"], drop)
-    return {"vels": z["vels"][keep], "A": z["A"][keep].astype(complex), "resid": z["resid"][keep].astype(np.float64), "damp": float(z["damp"])}
+    tab = {"vels": z["vels"][keep], "A": z["A"][keep].astype(complex), "resid": z["resid"][keep].astype(np.float64), "damp": float(z["damp"])}
+    if "rise_ms" in z.files:                     # a table fitted with fit --rise_ms: its residual is the take minus the risen sum
+        tab["rise_ms"] = float(z["rise_ms"])
+    return tab
 
 
 def strike_for(model, tab, vel, take=0, mix=True):
@@ -150,10 +154,13 @@ def prior_amps(model, vel):
     return A
 
 
-def render_note(model, tab, vel, T, on, end=None, take=0, mix=True, resid=True, soft=None):
-    """soft: (the soft-pedal table, the pedal's value 0..1) for a note struck with the soft pedal down."""
+def render_note(model, tab, vel, T, on, end=None, take=0, mix=True, resid=True, soft=None, rise=None):
+    """soft: (the soft-pedal table, the pedal's value 0..1) for a note struck with the soft pedal down. rise (s): the
+    modal sum's onset rise (grown_fit.onset_rise); None: the table's own (fit --rise_ms; 0 for a table without one)."""
     A, r = strike_for(model, tab, vel, take, mix) if soft is None else strike_soft(model, tab, soft[0], vel, take, soft[1])
-    y = gf.modal_render(model, A, T, on, end=end, damp=tab["damp"])
+    if rise is None:
+        rise = tab.get("rise_ms", 0.0) * 1e-3
+    y = gf.modal_render(model, A, T, on, end=end, damp=tab["damp"], rise=rise)
     if resid:
         a0, n = on - LEAD, min(len(r), T - (on - LEAD))
         y[a0:a0 + n] += r[:n]
@@ -383,6 +390,8 @@ if __name__ == "__main__":
     ap.add_argument("--tag", default="", help="the bank: runs/grown/step3/bank<tag>_n<noise>")
     ap.add_argument("--dur", type=float, default=3.0, help="fit: seconds of each strike the amplitudes are fitted on")
     ap.add_argument("--resid_ms", type=float, default=150.0)
+    ap.add_argument("--rise_ms", type=float, default=0.0, help="fit: the modal sum's onset rise (raised cosine, ms) the residual is taken "
+                    "under; stored in the table, and render_note applies it. 0: none (the tables before 2026-12-03)")
     ap.add_argument("--bank_out", default="runs/grown/step3")
     ap.add_argument("--out", default="runs/grown/modal")
     ap.add_argument("--samples", default="samples/grown_modal")

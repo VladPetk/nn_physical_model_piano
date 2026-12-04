@@ -427,7 +427,9 @@ class RowVariance(st2.Variance):
         Wb = self.Wb.to(torch.float64)
         tot = torch.zeros(3, self.P.F, NM, dtype=torch.float64, device=self.P.dev)
         rp = self.rp
-        f32 = torch.float32                       # the maps' products in float32 (memory: [R, F, N] each), summed in float64
+        # the maps' products in float32 (memory: [R, F, N] each), summed in float64; edt = float64 on small pieces
+        # (stage2_seg's windows: the float32 rounding differed between windows of different lengths, 2026-12-03)
+        f32 = getattr(self, "edt", torch.float32)
         if "open" in self.use:
             lu = torch.exp(rp.open_law[:, 0, :] @ Wb.T)                                  # [R, N]
             lp = torch.exp(rp.open_law[:, 1, :] @ Wb.T)

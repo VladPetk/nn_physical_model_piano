@@ -265,14 +265,29 @@ class CtxStrikes(st2.Strikes):
         """[nrows, BLK] the damper's envelope within each row: exp(-delta_b max(t - s_b, 0))."""
         return torch.exp(-bt["dl"][:, None] * torch.clamp(self.ar[None, :] - bt["sbv"][:, None], min=0.0)).to(self.dtype)
 
+    # the modal sum's onset rise (runs/two_stage/attack_rise: grown_fit.onset_rise, a raised cosine from 0 at the
+    # strike's first sample over RISE_N samples, the same for every mode); 0: none (the first night's form). Set it
+    # with the table whose residual was taken under the same rise (stage2_ctx.ATT_TABLES).
+    RISE_N = 0
+
+    def _rise(self):
+        n = int(self.RISE_N)
+        t = torch.arange(BLK, dtype=torch.float64, device=self.dev)
+        return torch.where(t < n, 0.5 * (1 - torch.cos(math.pi * torch.clamp(t, max=float(n)) / max(n, 1))),
+                           torch.ones_like(t)).to(self.dtype)
+
     def _prep(self, bt):
         """Per batch, once: the rows' destinations (int32, into a buffer padded by BLK so that nothing is masked but
-        the strikes' partial last rows) and those rows' valid-sample masks."""
+        the strikes' partial last rows) and those rows' valid-sample masks; the strikes' first rows (the onset rise)."""
         if "dst32" not in bt:
             bt["dst32"] = (bt["rstart"] + bt["reg"] * (self.T + BLK)).to(torch.int32)
             part = torch.nonzero(bt["valid"] < BLK)[:, 0]
             bt["part"] = part
             bt["part_mask"] = (torch.arange(BLK, device=self.dev)[None, :] < bt["valid"][part][:, None]).to(self.dtype)
+            bt["rise_rows"] = torch.nonzero(bt["rtau"] == 0)[:, 0] if self.RISE_N > 0 else bt["part"][:0]
+            bt["rise_w"] = self._rise()
+            # the rows' sample destinations, kept (rebuilding them cost more than the synthesis)
+            bt["idx2"] = bt["dst32"][:, None] + torch.arange(BLK, device=self.dev, dtype=torch.int32)[None, :]
         return bt
 
     def _damped(self, bt):
@@ -287,16 +302,15 @@ class CtxStrikes(st2.Strikes):
         elif nu == 0:
             Y = Cr @ bt["Erp"]
         else:
-            Y = torch.empty(bt["nrows"], BLK, dtype=self.dtype, device=self.dev)
-            Y.index_copy_(0, bt["up_idx"], Cr[bt["up_idx"]] @ bt["Er"])
-            Y.index_copy_(0, bt["ped_idx"], Cr[bt["ped_idx"]] @ bt["Erp"])
-        di = self._damped(bt)
-        if len(di) and bt.get("psi") is not None:
-            return self._damped_synth(bt, C, Y, di)
-        if len(di):
-            e = torch.exp(-bt["dl"][di][:, None] * torch.clamp(self.ar[None, :] - bt["sbv"][di][:, None], min=0.0)).to(self.dtype)
-            Y = Y.index_copy(0, di, Y[di] * e) if Y.requires_grad or e.requires_grad else Y.index_copy_(0, di, Y[di] * e)
-        return Y
+            Y = torch.where(bt["ped"][:, None], Cr @ bt["Erp"], Cr @ bt["Er"])
+        if bt.get("psi") is not None:
+            di = self._damped(bt)
+            if len(di):
+                return self._damped_synth(bt, C, Y, di)
+            return Y
+        # the damper's envelope on every row (1 where the row has no damper): the same as on the damped rows alone,
+        # without their gathers and the host synchronisation of finding them (2026-12-03: 154 ms per apply -> see the log)
+        return Y * self.env(bt)
 
     # ---- the damper per partial: rows with a per-mode envelope exp(-delta_b psi_j max(t - s_b, 0))
     def _cheb(self):
@@ -383,7 +397,7 @@ class CtxStrikes(st2.Strikes):
                 Y = self._rows_masked(bt, a)
             if keep_level:
                 bt["lvl"] = torch.sqrt(torch.mean(Y.detach().to(torch.float64) ** 2, 1))
-            idx = (bt["dst32"][:, None] + ar[None, :]).reshape(-1)
+            idx = bt["idx2"].reshape(-1)
             y = y.index_add(0, idx, Y.reshape(-1)) if grad else y.index_add_(0, idx, Y.reshape(-1))
         return y[:NREG * (T + BLK)].view(NREG, T + BLK)[:, :T]
 
@@ -392,6 +406,9 @@ class CtxStrikes(st2.Strikes):
         pi = bt["part"]
         if len(pi):
             Y = Y.index_copy(0, pi, Y[pi] * bt["part_mask"]) if Y.requires_grad else Y.index_copy_(0, pi, Y[pi] * bt["part_mask"])
+        ri = bt.get("rise_rows")
+        if ri is not None and len(ri):
+            Y = Y.index_copy(0, ri, Y[ri] * bt["rise_w"]) if Y.requires_grad else Y.index_copy_(0, ri, Y[ri] * bt["rise_w"])
         return Y
 
     def analyse(self, g):
@@ -404,15 +421,18 @@ class CtxStrikes(st2.Strikes):
         ar = torch.arange(BLK, device=self.dev, dtype=torch.int32)
         for bt in self.batches:
             self._prep(bt)
-            idx = (bt["dst32"][:, None] + ar[None, :])
-            Gb = gp[idx]
+            Gb = gp[bt["idx2"]]
             pi = bt["part"]
             if len(pi):
                 Gb[pi] *= bt["part_mask"]
-            di = self._damped(bt)
-            pp_ = bt.get("psi") is not None and len(di) > 0
-            if len(di) and not pp_:
-                Gb[di] *= torch.exp(-bt["dl"][di][:, None] * torch.clamp(self.ar[None, :] - bt["sbv"][di][:, None], min=0.0)).to(self.dtype)
+            ri = bt.get("rise_rows")
+            if ri is not None and len(ri):
+                Gb[ri] *= bt["rise_w"]
+            pp_ = bt.get("psi") is not None
+            di = self._damped(bt) if pp_ else None
+            pp_ = pp_ and len(di) > 0
+            if not pp_:
+                Gb = Gb * self.env(bt)                       # every row (1 where no damper): see _rows_synth
             K = bt["Ea"].shape[1] // 2
             nu, npd = len(bt["up_idx"]), len(bt["ped_idx"])
             if npd == 0:
@@ -420,9 +440,7 @@ class CtxStrikes(st2.Strikes):
             elif nu == 0:
                 Q2 = Gb @ bt["Eap"]
             else:
-                Q2 = torch.empty(bt["nrows"], 2 * K, dtype=self.dtype, device=self.dev)
-                Q2.index_copy_(0, bt["up_idx"], Gb[bt["up_idx"]] @ bt["Ea"])
-                Q2.index_copy_(0, bt["ped_idx"], Gb[bt["ped_idx"]] @ bt["Eap"])
+                Q2 = torch.where(bt["ped"][:, None], Gb @ bt["Eap"], Gb @ bt["Ea"])
             Q = torch.complex(Q2[:, :K], Q2[:, K:])
             if pp_:
                 Q = self._damped_analyse(bt, Gb, Q, di)
@@ -464,6 +482,8 @@ class CtxStrikes(st2.Strikes):
             alive = (bt["rtau"][rows][j0:j1, None] < L[None, :].to(torch.float64))  # [c, K]: the mode not yet cut
             V = V * alive[:, None, :]
             out[:, j0 * BLK:j1 * BLK] = V.reshape(-1, K).T
+        if self.RISE_N > 0:
+            out[:, :BLK] = out[:, :BLK] * self._rise().to(out.real.dtype)[None, :]
         return out[:, :Lm]
 
 
@@ -525,9 +545,12 @@ def soft_log_ratio(model, key, vel):
     u = float(np.clip((vel - vs[i]) / (vs[i + 1] - vs[i]), 0.0, 1.0))
     im = [int(np.argmin(np.abs(v - vs[i]))), int(np.argmin(np.abs(v - vs[i + 1])))]
     pw = lambda X, k: np.mean(np.sum(np.abs(X[:, k]) ** 2, 1)) + 1e-30
+    own = getattr(model, "own", model)     # step 1b: the tables index the key's own modes; the ratio is per partial
     for c in np.unique(model.cluster):
-        k = model.cluster == c
-        lr = (1 - u) * np.log(pw(stab["A"][i], k) / pw(tab["A"][im[0]], k)) + u * np.log(pw(stab["A"][i + 1], k) / pw(tab["A"][im[1]], k))
+        k, ko = model.cluster == c, own.cluster == c
+        if not ko.any():
+            continue
+        lr = (1 - u) * np.log(pw(stab["A"][i], ko) / pw(tab["A"][im[0]], ko)) + u * np.log(pw(stab["A"][i + 1], ko) / pw(tab["A"][im[1]], ko))
         out[k] = lr
     return out
 
@@ -815,7 +838,8 @@ class AttackWaves:
         masks = _band_masks(self.Lw)
         W = np.zeros((len(uniq), len(st2.OCT), self.Lw))
         for (k, v), u in uniq.items():
-            r = np.mean([gm.strike_for(D.models[k], tabs[k], float(v), take=t)[1] for t in range(tabs[k]["resid"].shape[1])], 0)
+            mk = getattr(D.models[k], "own", D.models[k])     # step 1b: the table indexes the key's own modes
+            r = np.mean([gm.strike_for(mk, tabs[k], float(v), take=t)[1] for t in range(tabs[k]["resid"].shape[1])], 0)
             R = np.fft.rfft(r)
             W[u] = np.fft.irfft(R[None, :] * masks, self.Lw)
         self.W = torch.as_tensor(W, dtype=dtype, device=dev)                   # [U, B, Lw]

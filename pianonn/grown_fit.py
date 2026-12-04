@@ -735,15 +735,29 @@ def strike_amps(model, clips, R=None, taper=0.4):
     return A
 
 
-def modal_render(model, A, T, on, end=None, damp=0.0, block=4096):
+def onset_rise(tau, n):
+    """The onset rise: w(tau) = 0.5 (1 - cos(pi tau / n)) for 0 <= tau < n samples, 1 after; tau in samples from the
+    sample where the modes start (w(0) = 0). n <= 0: 1 everywhere."""
+    tau = np.asarray(tau, dtype=float)
+    if n <= 0:
+        return np.ones_like(tau)
+    return np.where(tau < n, 0.5 * (1.0 - np.cos(np.pi * np.clip(tau, 0, n) / n)), 1.0)
+
+
+def modal_render(model, A, T, on, end=None, damp=0.0, block=4096, rise=0.0):
     """sum_k Re(A_k exp((-rate_k + 2 pi i f_k) tau)) from sample ``on`` of a buffer of T samples; from ``end`` seconds
-    after the note-on every mode decays ``damp`` 1/s faster (the damper)."""
+    after the note-on every mode decays ``damp`` 1/s faster (the damper). rise (s): the sum (so every mode alike) is
+    multiplied by onset_rise(tau, round(rise * SR)), a raised-cosine ramp from 0 at sample ``on``; 0 (the default):
+    no ramp, the modes switched on at one sample."""
     y = np.zeros(T)
     lam = (-model.rate + 2j * np.pi * model.f) / SR
+    nr = int(round(rise * SR))
     for s in range(on, T, block):
         tau = np.arange(s, min(s + block, T)) - on
         seg = (np.exp(np.outer(tau, lam)) @ A).real
         if end is not None and damp > 0:
             seg *= np.exp(-damp * np.maximum(tau / SR - end, 0.0))
+        if nr > 0 and tau[0] < nr:
+            seg *= onset_rise(tau, nr)
         y[s:s + len(tau)] = seg
     return y
