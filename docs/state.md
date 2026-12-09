@@ -16,8 +16,10 @@ recording (the reset of 2026-11-11).
   CPU is enough (the owner, 2026-11-12).
 - The ear ranks finished players, blind; it does not diagnose. Bits train; free-run readings are alarms
   (`docs/likelihood.md` 15, "Who judges what").
+- Real time is not a constraint for now (the owner, 2026-12-06): "Not quite real time is fine for now, let's focus on getting it right".
+  The aim keeps it; the work until further word is on the sound, and the real-time form is a later plan.
 
-## 2. The direction (the owner, 2026-12-02)
+## 2. The direction (the owner, 2026-12-02; the rule on what is kept from Pianoteq corrected 2026-12-04)
 
 - **The target is MAESTRO's recorded Yamaha**: "if we get 95% close to the sound of the recorded Yamaha from the
   MAESTRO dataset, that's amazing" (the owner).
@@ -26,18 +28,131 @@ recording (the reset of 2026-11-11).
   proposed and the owner is open ("we can get a lot from just the individual notes").
 - **The music does two things at once**: it adapts the scaffold's per-key numbers to the target piano and teaches
   context ("isn't it a bit of a false dichotomy ... Why can't it be both?", the owner). On the risk of confounding
-  the two: "it's only confounding if you don't take the pedal context into account" (the owner). The scaffold's
-  inner structure stays piano A's; of its unison beating: "that is completely fine" (the owner).
+  the two: "it's only confounding if you don't take the pedal context into account" (the owner).
+- **What the music can teach is learned from the music; Pianoteq's version is kept only for the rest** (the owner,
+  2026-12-04): "If you cannot learn something from the music, you keep it from pianoteq." The owner's example of
+  what cannot: "the inner workings of a single key and the interactions between the unison strings in it"; of the
+  unison beating carried over: "that is completely fine". It is not a rule that the scaffold stays piano A's ("It by
+  no means was a claim that we should absolutely just keep it as piano A"): each thing kept needs the reason that
+  the music cannot teach it. With that reason on record: a partial's inner modes (3 below). In the build
+  without it, and listed as open in the plan since 2026-12-04: the attack's waveform (the agent's untested belief
+  that a strike in music cannot give an attack; plan 2, D27) and the partials the scaffold lacks (plan Q1).
+  The owner, 2026-12-06, on learning from the music the early course of a key's partials that repeats at its
+  strikes (`two_stage/attack_start`; the open item below): fine to add, "If it's really learnable". Shown so far:
+  a shape per key carries across pieces. Its size from the MIDI, in part (run, 2026-12-08,
+  `two_stage/attack_start_size`): one size per key from the other pieces removes 19 % of what is left at held-out
+  strikes and a line in the velocity per key 23 % (30 % with one number per piece), against 36 % with the size
+  fitted to the recording; the size for a velocity differs between pieces by more than the piece's gain, and
+  chords of four or more, loud strikes and the outer keys are not carried. Not shown: a form per partial; anything
+  heard in a player.
 - **Context and interactions**: open strings and coupling, re-strikes, the pedals, dampers. That part is large,
   partly nonlinear and partly random given the MIDI; it is "by no means a 'few numbers' thing" (the owner). What is
   known about it: `docs/interactions.md`.
 - **The grown synth**, trained on music by its own likelihood, is aimed at that part: seed it with the single-note
   scaffold, "go wide and then see what the gradient rewards, instead of trying to design one right path a priori"
   (the owner).
-- **Ruled out**: notes cut out of music, by rule or by weight (MAESTRO's "isolated" notes are not isolated);
-  building a key's inner structure from polyphonic music (the owner said so repeatedly; every attempt stalled, 3
-  below; adapting the scaffold's numbers is not that); a Wave2Midi2Wave-class model trained for dozens of GPU hours
-  (the owner; 3).
+- **Other keys are in the first training** (the owner, 2026-12-06): "I think we should include other keys, no? Otherwise what are we really doing? It won't hurt either, if done right."
+  The player plan had left them until a first player was heard. They are now trained together with each key's own
+  strike, in the form `docs/night_spec.md` 3 proposes: the ring of the free strings in the model, and each strike's
+  shifts with what the other keys are doing, over every key pair.
+- **A trained player on held-out pieces, not more upper bounds** (the owner, 2026-12-06; the direction now, not a
+  rule): the readings and listening sets made with the recording's help (amplitudes solved from the audio, starts
+  with sizes fitted to the recording) show what the machinery could do at best: "who's to say that when we actually
+  start creating things and training a model and trying to produce sounds on a held out piece or on a random MIDI,
+  that any of this success will come out there". So: build and train the model for real, and judge its player on
+  held-out pieces and on MIDI that has no recording. On record for it: no trained player has yet been heard above
+  the scaffold's (the scaffold, rung E and rung G "sound much the same", blind, 2026-12-04).
+- **Divisions need a reason** (the owner, 2026-12-05; the current approach, not a rule): the build shares one learned
+  number across hand-set groups: eight blocks of 11 keys (the room path, kappa, the pedal and damper law, the soft
+  pedal's exponent, the noise waveforms), seven octave bands (the attack's gains), the bank's 12 velocities (the
+  strike powers). The owner: "splitting stuff into bins has no actual support in the data and logically doesn't make
+  sense". Where a division has no reason on record, the default is a number per key (per velocity likewise) tied to
+  its neighbours by a prior; where there is a reason it stays, with the reason stated ("if we find reasons to do so,
+  that's okay"; "The rule is do things that make sense"). On record against the blocks (run): the paths of thinly
+  played registers at +27 and +34 dB outside their first sample (rung E), damper landing delays of -18 and -16 ms
+  (rung G), and a partner string told from the struck one mainly by the register's path
+  (`scratch/pair_collinear/log.txt`, local; one window). Not yet built or checked.
+- **Ruled out**: notes cut out of music, by rule or by weight (MAESTRO's "isolated" notes are not isolated); a
+  Wave2Midi2Wave-class model trained for dozens of GPU hours (the owner; 3).
+- **Not ruled out, a fallback**: a key's inner structure is the owner's example of what the music cannot teach, so
+  Pianoteq's is kept there (every attempt to build it from polyphonic music stalled, 3 below). It is not a
+  prohibition (the owner, 2026-12-05: "I did not rule it out per se"): if the music can teach it, it is learned.
+- **Proposed next** (2026-12-06; a proposal, not approved, nothing built): `docs/player_plan.md`. A player from the
+  MIDI trained on round 1 of 2018 and judged blind on held-out pieces: each strike as a repeated pattern plus a
+  spread per key, partial and velocity, shifted by the pedals and a re-strike; a start per key and partial; the
+  partial series continued above the bank's cut, the source of its frequencies open (no reading on record places a
+  key's partials in music above about partial 8: `runs/README.md`, `two_stage/upper_known`); the strikes' times
+  solved for learning; kappa learned or fixed low by a test on a known
+  answer (its 5d). Revised on 2026-12-06 after the other agent's objections (the owner: "we can make those changes
+  yes"), and again the same day on the owner's two answers: other keys in the first training, real time not a
+  constraint for now (its D11, D15, 14). The first night is specified in `docs/night_spec.md` (a spec the owner
+  asked for; built and launched 2026-12-07 02:39, `runs/player/night1`, `scripts/night1.py`, `pianonn/ring.py`; the
+  tables, start, player and blind set from its store: `scripts/night1_tables.py`, `night1_player.py`,
+  `night1_blind.py`, not yet run on it): one 12 h pass over the round's 67 training pieces with closed-form updates and no
+  gradient steps, the other keys included, seven pieces held out; a first-time solve
+  costs 10 s per minute of music with kappa as fitted and 36 s at log -5.1 (run), so the pass covers the round
+  only with kappa as fitted. Rewritten the same day after two reviews by the other agent, on the owner's word
+  ("Please rewrite the spec with what you know, and leave open (to be settled during the run) what you don't
+  know"): only the build's own planted test comes before the launch; the pass uses rung G's kappa and 100 min are
+  solved at log -5.1 too, the start taken from that solve and a player from each kappa going to the blind set;
+  each piece's pitch, gain and noise floor are set as the pass reaches it; keys 84 and up and the keys rung G's
+  four pieces never play get their own decisions; what is not known is its section 10, each item with what in
+  the run settles it. From the runs behind it: rung G's kappa pulls a strike's solved amplitudes 2-5 dB under
+  those at log -5.1, most from key 76 up (run, 11 windows); a 10 min fit of a new piece's own numbers by gradient
+  steps does not settle (`runs/two_stage/held_fits`). The night ended after 6 of the 67 pieces (07:25; no player).
+  A review the same day (run; `runs/player/session_checks`): the model's one microphone path fits only the
+  sessions rung G was fitted on. With both channels the solve explains 15-20 % of the energy of a Recital4 and a
+  Recital17-19 piece and 42-54 % of either channel solved alone (Recital12 and 9-11: 55-64 % and 58-66 %; two
+  windows a piece); the keys' tuning does not separate the sessions. The path alone, fitted on one 142 s
+  Recital17-19 piece, takes two other pieces of that session from 21 and 9 % to 68 and 53 % and a Recital4 piece
+  from 16 to 50 % (three and two windows). The night's solves that diverged (24 windows of two pieces) came mostly
+  from references made at the search's pitch and kept at the scan's: made again, 10 of one piece's 11 failed
+  windows solve, all 11 with the noise floor 6 dB higher or with log kappa -5.1. The spec keeps sections 1-10 as
+  night 1 was built from them and gained two (the owner: "I guess we revise as new chapters or additions? So that
+  there's history of the mistakes"): 11, the night against the spec; 12, the next run (built 2026-12-07,
+  `scripts/round1.py`; its stage 0, the build's test, run the same day, `runs/player/round1_stage0`: the pitch scan
+  and the path step work, the tables' parts do not come back on the planted case; stage 1 run 2026-12-07 in
+  parts, `runs/player/round1`, and passed): a path per
+  session fitted before its pieces, each piece's references made at what it is solved under, nothing chosen by
+  bits, the ring out. It runs in stages, each with a reading and a rule for going on (the owner: "maybe we do it
+  in batches and check what's going on before investing to many gpu hours"): the build's test; four sessions'
+  paths (about 1 h); the whole chain from store to player and both kappas on 100 min (about 3 h); then the rest
+  of the round in batches of about an hour. A review of stage 0 (run, CPU; `runs/player/stage0_review`): the
+  reading "the pattern's share on held-out strikes against its floor" does not show a learned pattern. Its floor
+  skips the search that lines the strikes up; with every strike's phases randomised before that search it reads
+  0.07-0.18 on the planted store and 0.09-0.21 on night 1's three real pieces, against 0.10-0.20 and 0.13-0.24 as
+  they are. With the times found from the odd partials only, the even partials read 0.00 on randomised phases,
+  0.00 on the planted store (0.10-0.19 at the planted times) and 0.03, 0.11, 0.04, 0.02 by key range on the real
+  pieces. On the planted store part of the keys' times are found up to whole periods. The stored power (the EM
+  statistic the power table and the context and company shifts are made from) follows about a fifth of a planted
+  change: slope 0.27 against the planted level over 344 (key, partial)s under the planted path itself, and +0.18
+  of the planted company shift of 0.92 where the solved amplitudes it is made from hold +0.94 (19 partials with
+  no pattern planted); its mean stands +4.1 dB over the planted one. Why (run, 2026-12-07,
+  `runs/player/round1_tables`): the statistic is one EM step; its block's part (64-68 % of it) is the prior the
+  solve held (0.91 x rung G's pow_off, 0.00 x the planted), so it reads 0.89 x pow_off + 0.17 x the planted; a mend
+  by the blocks' evidence fails, the blocks claiming more than the joint solve gives (0.89 of a planted mean
+  against 0.64-0.67, the solve converged). The time search makes its own scatter (2.5-2.8 ms with none planted) and
+  finds no planted times at 0-5 ms; the session path's stop rule works (`runs/player/round1_g1`). Stage 1 ran
+  (`runs/player/round1`, 2026-12-07): round offset +0.73 c; the four sessions' checks -0.63 -> -3.62, -5.95 ->
+  -6.05, -4.95 -> -5.49, -2.80 -> -4.15 dB; 1.8 % of solves failed the first try: go on. Stage 2 as specced does
+  not start (T1 failed). EM solved again each epoch (run, 2026-12-08, `runs/player/round1_em*`): on the planted
+  case with the times right and the pattern as the prior's mean it learns the pattern (projection 0.99) and the
+  power (correlation 0.77, sd 1.45 dB, slope 0.77 and rising) from 140 s, when the model holds everything in the
+  signal; the unmodelled start makes the high partials' power run away (sd 8.5 dB), and a start learned in the
+  loop by least squares stops it (sd 2.5 dB); at this case's pattern strength the times cannot be found even with
+  the pattern known. On real music (Recital9-11, 140 s learned at the MIDI's times, read on the session's check
+  piece): the learned starts cost 2-2.7 dB of what the solve leaves and their fit blew up at epoch 5; the power and
+  the pattern move it by under 0.2 dB; the pattern's share at the MIDI's times 0.00-0.06. The loudness stage (run, 2026-12-08, `runs/player/round1_loud`): one number per partial, power only, from 300 s;
+  stopped at round 6 by a window's rise, not settled (96-99 % of the numbers step the same way each round). The planted
+  3 dB is about a quarter undone for both signs when read against the undisturbed numbers, which drift down (median
+  -0.7 dB; the raw reading, +3 dB half undone and -3 dB not, is that drift): about 5 % a round (the prior's share of
+  the statistic 0.90); a fixed-point step on round 1's statistics would have undone 58-61 % (computed from `hist.npy`,
+  not run). The data see a median 14 % of a strike's amplitude: about 6 strikes' worth per number from 300 s. 89 of
+  1022 numbers moved over 6 dB, from round 1 on (before a learned number was in kappa's map) and slowing each round,
+  and raised form G's level under 0.5 kHz from +0.1 to +2.7 dB over the recording (+1.1 with them put back); a window
+  blows up only when both its references and its solve are under round 6's numbers. It takes
+  the place of
+  `docs/amplitude_model.md` (the amplitude proposal of 2026-12-05, now a record; reviewed in chat on 2026-12-05 and 2026-12-06).
 - **The plan**: `docs/two_stage_plan.md` (2026-12-02; four of its assumptions and two points of a review checked
   before building, its 4.0; steps 0 and 1 built and run in part on the night of 2026-12-03, and step 2 as a 30 min
   check run on four round 1 pieces; the results in `docs/two_stage_plan_results.md`; the path did not move from its
@@ -51,6 +166,52 @@ recording (the reset of 2026-11-11).
   bits/sample on the held-out piece. The rows cost it 0.36, trade with the per-key numbers, and the contact row's
   variance drowns a player. Step 1b: a wrong inner structure goes into kappa and the path's first 30 ms, not the
   rows. Step 1d not run.
+  2026-12-04 (`runs/README.md`, `two_stage/level` and `two_stage/onsets`): the Pianoteq known answers were built
+  from the render's two channels' mean while the scaffold was fitted on the takes' left channel, which cost their
+  attack frames; on consistent data the resynthesis leaves -16 dB at the MIDI's true times and -11 at the scattered
+  ones (the owner, blind, on the former: "definitely decent"). The strikes' times are found on Pianoteq by a local
+  search per strike (the render then fits to -18.4 dB), but only with the right attack waveform in the model:
+  without it the search fails, and on MAESTRO (piano A's attack) it gives no believable times. Open, first: the
+  strikes' times and each key's attack waveform learned together from the music (plan D27).
+  2026-12-05 (`runs/README.md`, `two_stage/capacity` and `two_stage/attack_read`): the owner, blind, hears a wrong
+  ("synthesized") attack on every model version, the resynthesis included. In those clips piano A's attack waveform
+  sits 13-21 dB under the recording in a strike's first 10 ms and explains none of it (what is left changes by at
+  most 0.3 dB with it); the resynthesis leaves -1.7 to -2.8 dB of the recording in the first 5 ms against -7 to -10
+  after 80 ms; rung G's path spreads a strike over its free first 30 ms (the tap at lag 0 holds 3-51 % of the energy).
+  2026-12-05 (`two_stage/attack_repeat`; rung G's four pieces, piano A's attack part out, 24 keys, 4,276 strikes):
+  half of what is left on a strike's first 40 ms was there before the strike. With each strike at rung H's
+  phase-based time, a waveform per key (-5..+80 ms, a gain per strike), fitted jointly over all keys in plain energy
+  (`two_stage/attack_start`), removes 36 % of what is left on a held-out piece's strikes (four per key: 45 %; nothing
+  locked: 1.4 %; learned at the MIDI's times: 0.1 %): 55 % within 20 Hz of the key's partials, 6 % between them for
+  strikes alone. So the times are readable from the music, what repeats is the start of the key's own partials, and
+  a knock that repeats per key is not seen. Piano A's attack part with a free shift: 3.9 % against chance 3.3.
+  The listening set `samples/attack_start/` (resynthesis with and without the learned starts) does not answer its
+  question: the owner heard a short loud hiss on every note. The waveforms hold what does not repeat over about
+  3 kHz, and a gain set by their low part places it up to 9 dB over the recording at 5-6 kHz on quiet passages
+  (`hiss_log.txt`). With each key's waveforms weighted per frequency by how far they repeat by piece
+  (`samples/attack_start2/`), the owner heard better attacks on passage 3 and a faint click on some notes: the
+  85 ms span cut each strike's part 5 dB below its peak. What repeats lasts longer (`long_log.txt`, by piece): a
+  strike's own part is 3 dB down at 40-80 ms, 7 at 80-160, 10 at 160-320, 14 at 320-600 ms (the learned
+  waveform's shape; 600 ms is where the window ends, the part's own end is not measured). The same waveform cut at
+  +80 ms removes 20-24 % of the held-out left-over in the slices after +80 ms instead of 28-29 %, and 2-8 %
+  instead of 16-19 % in the 30 ms before strikes that stand alone: the tail carries across pieces and is the
+  smaller part of the finding.
+  `samples/attack_start3/` (-30..+600 ms): passages 2 and 3 pass the checks by band, time and at the span's ends;
+  the two quiet passages still get too much at 3-4 kHz. The owner on passage 3: with the starts "a very clear
+  improvement", the click gone, still not as good as the recording. What is left there (`left_log.txt`, the files as written):
+  under 3 kHz the level is within 1 dB and 9 % of the energy of the strikes' first 40 ms is left (35 % without the
+  starts; 5 % at +80..+300 ms), alike over velocity, key range and context; over 3 kHz the model is 2.5-7 dB short
+  (4-16 dB in the loud passage 2), 50-90 % is left, the starts add nothing, and the bank's top mode sits at 5.5 kHz
+  (median over the 88 keys). Which of the two is heard: `samples/attack_split/` (the model and the recording
+  swapped over 3 kHz). The owner on its passage 3, blind (2026-12-06): "they are all kinda good"; the recording
+  best, then the recording under 3 kHz with the model over it, then ("I think") the model under 3 kHz with the
+  recording over it, the full model last. So both sides are heard, the lower one somewhat more. Where what is left
+  under 3 kHz sits (`under_log.txt`, passage 3, with the starts): 6 % of the recording's energy over the whole
+  passage (-12.0 dB; -8.3 without the starts), a quarter of it within 40 ms of a strike; at the strikes about half
+  of it was there before the strike (it rises 3.7 dB at the strike; 7.4 without the starts); re the recording it
+  grows with the time since the last strike (-13 dB at 160-320 ms, -7 dB past 600 ms; the two floors not taken
+  off). So the mismatch left under 3 kHz lies mostly in the ring, not at the strike. This measure cannot say what
+  of it is heard: a partial a fraction of a Hz off leaves a large difference and sounds the same.
 
 ## 3. What holds
 
@@ -87,7 +248,8 @@ recording (the reset of 2026-11-11).
 - Every strike's amplitudes from a whole piece in one exact solve, 90 s for 141 s of music; read on each partial's
   energy, within about 1 dB of the takes with a flat prior (`docs/grown_synth.md` 15.8-15.9).
 - A key's inner modes did not come out: the unison form fitted to music failed at 3 of 4 keys on the exact answer and
-  at both keys on Pianoteq's render (`from_music.md` 9.8 at 8dffca3). Per the direction, not to be retried.
+  at both keys on Pianoteq's render (`from_music.md` 9.8 at 8dffca3). So they are kept from Pianoteq (section 2);
+  not ruled out: learned from the music if a model shows it can (the owner, 2026-12-05 and 2026-12-06).
 - Music between strikes can choose among candidate scaffolds: 23 random unisons at key 57, Spearman 0.85 against
   their late bits on held-out takes (`from_music.md` 9.9 at 8dffca3). One key.
 
@@ -145,6 +307,9 @@ recording (the reset of 2026-11-11).
 ## 6. Records
 
 - `docs/two_stage_plan_results.md`: the results of `docs/two_stage_plan.md`'s steps, by step (from 2026-12-03).
+- `docs/amplitude_model.md`: the amplitude proposal (second version, 2026-12-05), not built; superseded by
+  `docs/player_plan.md`. Still cited from there: its 2 (the divisions), 3 (pattern and spread), 5b-5c, 6 (the data
+  counts, references per window), 9 (the real-time figures).
 - `docs/grown_synth.md`: the modal synth, steps 0-4, the player, MAESTRO readings, the interaction lab (7-15).
 - `docs/likelihood.md`: the per-sample route of 2026-11-28/30: CPU budget, onset timing, why free running fails,
   the LPCNet vocoder, the modal-predictor argument (16.3), the loss screen (16.5), teacher cost (17).

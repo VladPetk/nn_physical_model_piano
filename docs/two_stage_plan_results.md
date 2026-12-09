@@ -778,6 +778,9 @@ common gain per passage (the loudest clip's peak at -1 dBFS), no added floor, st
   rung G's closest (0.8-1.9 dB under: its strike powers; the free-run alarm read the same, -1.0 against E's -3.9 dB
   over the whole 150 s). The ear ranks them; the levels are not matched (the brief: one common gain per passage).
 
+- **The owner's listening** (2026-12-04, blind): the brief's set (with the rows' draws) sounds bad; in the set without
+  them the scaffold, rung E and rung G sound much the same, and the recording clearly better.
+
 ### Step 1b: the wrong inner structure (after G, in the time left)
 
 `runs/two_stage/step1b/` (`log.txt`, `read_log.txt`, `fit.pt`, `against_C.py/.txt`; two first starts in
@@ -830,6 +833,46 @@ limit, no segment skipped). The evaluation windows +6.04 -> +5.51 (step 25) -> +
   memory in the planted answer's (the per-key numbers at the truth under the neighbour bank), allocating one strike's
   whole columns (`stage2_ctx` `columns`); not fixed (07:28, the run ended). Not among 1b's readings, and with the
   wrong bank the planted answer is not the truth.
+
+### Rung F again: a second held-out piece (2026-12-04, morning)
+
+The first held-out piece is Liszt's Transcendental Etude No. 12, "Chasse-neige": one tremolo texture throughout at 18
+strikes/s, so its three passages sound alike (the owner; checked: different notes, the recording's clips uncorrelated,
+|r| under 0.02). A second piece for the listening set and a second held-out reading (`runs/two_stage/rungF2/`:
+`heldout_runs.py`, `read_log.txt`, `heldout_rungE/`, `heldout_rungG/`, `log.txt`; `samples/night2_stage2_rach/`, local,
+with `key.txt`):
+
+- **Decision: Rachmaninoff's Prelude Op. 3 No. 2** (2018, validation, 240 s, 1787 strikes): of the unseen 2018 pieces
+  of 2.5-10 min, among the most varied by its MIDI (per 20 s: 1.3-19.9 strikes/s, mean velocity 27-87, pedal down
+  69-97 % of the time). E and G never trained on its audio (its MIDI was Pianoteq's known answer in C and D).
+- **Decision: five passages of 20 s** by their MIDI: 0 s (the opening chords, sparse and loud), 80 s (quiet, sparse),
+  130 s (the agitato, 19.9 strikes/s), 165 s (the climax, velocities to 121), 219 s (the close, quiet, long pedalled
+  decays). Four versions each as in F, without the rows' random parts (as trained they drown the players).
+- The per-piece numbers under each session as for the first piece (from the session's noise level, 10 min on
+  [0, 60 s)), then the bits by region on three 25 s windows after the slice, **decision**: at 63, 128 and 190 s, one in
+  each of the piece's characters.
+
+| reading | rung E | rung G | |
+|---|---|---|---|
+| the per-piece fit | 120 steps; gains +0.30/+0.13 dB, pitch -0.42 c | 114 steps; gains -0.35/-0.81 dB, pitch +1.14 c | - |
+| held-out bits per sample: attacks (520 frames) | +3.85 | +4.83 | +0.98 |
+| between, pedal up (84) | +4.47 | +4.49 | +0.02 |
+| between, pedal down (1150) | +5.83 | +6.51 | +0.68 |
+| all (1754) | +5.18 | +5.92 | **+0.74** |
+| the residual against the predicted variance, all frames, under 500 Hz / 0.5-2 kHz / over 2 kHz (1 when right) | 1.89 / 1.68 / 6.59 | 1.88 / 1.30 / 5.01 | - |
+| re-strike no (1390) / yes (364) | 1.99 / 1.82 / 6.06; 1.48 / 1.13 / 8.61 | 1.93 / 1.37 / 4.69; 1.72 / 1.03 / 6.23 | - |
+| the free-run player's level by 5 s segment against the recording (n 47) | median -3.9 dB (10-90 % -4.9 to -1.9) | median -1.0 dB (-3.8 to +1.6) | - |
+| its channel correlation (the recording's 0.54) | 0.46 | 0.46 | - |
+
+- **On a second, very different held-out piece G is again over E**, by +0.74 bits/sample as read (+0.39 as read on
+  the first piece, +0.56 to +0.72 there with the per-piece numbers swapped; the swap not run here), most of it on the
+  attacks (run; n 2 pieces).
+- The predicted variance is short in every band here (the residual 1.7-1.9 times it under 2 kHz, 5-7 times over),
+  where on the first piece it was near right under 2 kHz (mine: the variance's calibration differs between pieces;
+  not read further).
+- The listening set's levels before the common gain, against the recording: rung G from 0.5 dB over (passage 2) to
+  4.0 under, E 2.7-4.9 under, the scaffold 3.6-5.5 under; channel correlation 0.41-0.68 against the recording's
+  0.51-0.67.
 
 ### Decisions taken during the second night
 

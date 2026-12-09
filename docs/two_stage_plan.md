@@ -29,7 +29,12 @@ Labels:
   dichotomy ... Why can't it be both?" (owner). The owner, on the risk of confounding the two: "it's only confounding
   if you don't take the pedal context into account". So no training on MAESTRO runs without the context parts (my
   reading: the quote names the pedal context; I take it to cover every context part).
-- **Piano A's inner structure stays.** Of its unison beating: "that is completely fine" (owner).
+- **What the music can teach is learned from the music; Pianoteq's version is kept only for the rest**: "If you
+  cannot learn something from the music, you keep it from pianoteq" (owner, 2026-12-04, correcting this plan's
+  earlier "piano A's inner structure stays", which was not the owner's rule). The owner's example of what the music
+  cannot teach: "the inner workings of a single key and the interactions between the unison strings in it"; of the
+  unison beating carried over: "that is completely fine". So each thing kept from piano A carries the reason that
+  the music cannot teach it, or is listed as open (2, per key).
 - **Context is "by no means a 'few numbers' thing"** (owner, `state.md` 2).
 - **Go wide**: "go wide and then see what the gradient rewards, instead of trying to design one right path a priori"
   (owner). Held to in two ways:
@@ -38,7 +43,7 @@ Labels:
   - in a part's form, physics adds the structure that is known; it does not remove freedom the data might need.
 - **Ruled out** (`state.md` 2):
   - MAESTRO notes that look isolated, whether picked by rule or by weight;
-  - building a key's inner structure from music;
+  - building a key's inner structure from music (the owner's example of what the music cannot teach);
   - a Wave2Midi2Wave-class model.
 - **The owner's answers of 2026-12-02**:
   - which MAESTRO year "doesn't matter";
@@ -98,7 +103,8 @@ solve's amplitudes (one fixed-point step per training step); the tails are the S
   - The danger is a number that takes up another part's sound, for example a key's decay taking the hall's tail.
     That danger is checked on known answers (step 1).
   - A key's numbers making up for piano A's inner structure as best they can is the fit doing its job.
-  - Only the inner structure is kept fixed, by the owner's rule.
+  - What is kept fixed is what the music cannot teach (the owner's rule, 1). Each kept thing is listed below with
+    that reason, or as open where the reason is missing.
 - **What adapts**:
   - **Each partial's frequency**: a tuning offset per key and session, a departure from it per key and recital
     group pulled toward none, and one offset per piece for its overall pitch; an inharmonicity per key and session;
@@ -113,7 +119,8 @@ solve's amplitudes (one fixed-point step per training step); the tails are the S
   - **Each partial's decay**: one factor per cluster, which scales its modes' rates together.
   - **The strike prior's power per partial against velocity and soft pedal**, refitted from the solved amplitudes by
     EM (`grown_synth.md` 9).
-  - **The attack residual**: a gain per band per key on piano A's waveform.
+  - **The attack residual**: as built, a gain per band per key (seven octave bands) on piano A's waveform. Neither
+    the bands nor keeping the waveform has a reason on record; the waveform is open (below, D27).
 - **What the record already says** (all on Pianoteq, with the right scaffold, no hall and exact timing):
   - **Tuning.** A hidden ±3 cents per key came back from 12 s of music to 0.21 cents in the median, for 23 keys
     struck at least once (`grown_synth.md` 10). That was another machine: the tracking filter, teacher forced, with
@@ -121,19 +128,23 @@ solve's amplitudes (one fixed-point step per training step); the tails are the S
     plan's batch solve recovers it; step 1a checks that.
   - **Decay.** A partial's energy over time comes out of music within about 1 dB of the takes (`state.md` 3).
   - **Strike levels.** Partial energies come out of music within about 1 dB without a fitted prior (15.9).
-- **Not the record, mine**: that one strike in music cannot give an attack. In 15.9 it is reasoning from one run on
-  one piece of 60 ms notes (`ka1r`, piece 0; not run on piece 1).
-- **Stays piano A's**:
+- **Kept from piano A, because the music cannot teach it** (the owner's rule, 1):
   - the number of modes per partial;
   - their spacing and rate ratios within a partial;
-  - the prior's pattern within a partial;
-  - the attack's waveform.
+  - the prior's pattern within a partial.
 
-  This is the owner's rule. Also, a partial's inner modes fitted to music failed at 3 of 4 keys (`from_music.md` 9.8
-  at 8dffca3).
-- **Partials the scaffold lacks** are not added from music. Examples: weak ones under Pianoteq's -54 dBFS fitting
-  floor, phantom partials, and the top keys, whose banks hold 1-6 modes (`grown_synth.md` 14.2). They stay in the
-  residual and are not played. Adding one would be building structure from music, which is the owner's call (Q1).
+  These are a key's inner workings, the owner's example. On record: a partial's inner modes fitted to music failed
+  at 3 of 4 keys (`from_music.md` 9.8 at 8dffca3).
+- **In the build from piano A without that reason** (open; corrected 2026-12-04):
+  - **The attack's waveform.** This plan listed it under "Stays piano A's ... the owner's rule" until 2026-12-04.
+    That was the agent's extension of the rule, not the owner's. Its only ground was the agent's belief that one
+    strike in music cannot give an attack: in 15.9 that is reasoning from one run on one piece of 60 ms notes
+    (`ka1r`, piece 0; not run on piece 1), and it says nothing about all of a key's strikes taken together. Whether
+    the music can teach a waveform per key is not tested. It needs the strike times first (mine, not run: a
+    waveform learned from strikes placed a few ms off is smeared).
+  - **Partials the scaffold lacks.** Examples: weak ones under Pianoteq's -54 dBFS fitting floor, phantom partials,
+    and the top keys, whose banks hold 1-6 modes (`grown_synth.md` 14.2). As built they stay in the residual and
+    are not played. Whether the music can teach them is not examined (Q1).
 
 **Per session** (one recording setup: a competition round, 1 and 4.0)
 - **The path h_cr**: per microphone and register, a response 3 s long, in eight registers of 11 keys (decision).
@@ -231,8 +242,8 @@ Decisions in the table:
   empty physical row beside a full generic one can be collinearity. In 1c and in step 2 each pair is also fitted one
   row at a time, and when both are in, the generic row is the remainder, with a penalty toward zero (decision).
 - **Duplex and aliquot strings** ring at frequencies no bank mode has. The Yamaha has them; Pianoteq's renders have
-  Duplex Scale Resonance on (the preset). By the rule on partials the scaffold lacks (per key, above) they stay in
-  the residual.
+  Duplex Scale Resonance on (the preset). Like the partials the scaffold lacks (per key, above), as built they stay
+  in the residual; whether the music can teach them is open (Q1).
 
 **Per strike**
 - **The struck modes' complex amplitudes**, integrated out under the prior in training.
@@ -628,7 +639,7 @@ part" becomes two, both with every part in the model.
 | | decision | reason | what would change it |
 |---|---|---|---|
 | D1 | 2018 first, round 1 first; a session is a round | the same MIDI exists as Pianoteq renders, resonance on and off; the hall's T60 was measured on 2018; the tuning and round 3's stretch differ by round (4.0) | none needed: the owner left the year open |
-| D2 | every number pianos differ in adapts, with a prior toward piano A's; per partial, not only per key; the inner structure stays; each kind's prior width by EM with a diagonal Laplace estimate of each number's posterior variance | the rule in 2; the owner's rule; a joint maximum over numbers and width does not exist | step 1a and 1b |
+| D2 | every number pianos differ in adapts, with a prior toward piano A's; per partial, not only per key; a partial's inner structure is kept from piano A; each kind's prior width by EM with a diagonal Laplace estimate of each number's posterior variance | the rule in 2; the owner's rule (1: keep from Pianoteq only what the music cannot teach; the inner structure is the owner's example); a joint maximum over numbers and width does not exist | step 1a and 1b |
 | D3 | the path as 8 register responses of 3 s per microphone, each a direct part of 30 ms with a set energy and a tail under a prior whose variance decays at the T60; a right-microphone departure per key and partial; fixed gauges | the hall's T60; one source position per register; it reverses 15.3's rule 3, whose danger 1a and 1b read; the tail's colour goes to the path, the direct part's per-key colour to the keys (2) | the path against the hidden responses (1a, 1b); the residual by key within a register; the held-out pieces |
 | D4 | the residual per MDCT coefficient (2048, hop 1024): predicted variance, 2 x 2 across microphones, Student-t | an orthogonal transform keeps the priors' weight and gives bits per sample; 2, the residual | the held-out bits by region; the 43 ms steps against the attacks |
 | D5 | no tracking | tracking takes model error and context alike | none planned |
@@ -653,6 +664,7 @@ part" becomes two, both with every part in the model.
 | D24 | training on random segments of 20-30 s with a 3 s lead; the per-strike blocks as the solve's preconditioner; the solve to convergence, a cap only as an alarm; one step timed first (2026-12-03) | the first night's 35 s steps on whole pieces, an unpreconditioned solve at condition 5e11 at its cap, the gradient's bias at the cap (U14) | the gradient on a segment set against the whole piece; the iteration count with the preconditioner |
 | D25 | the residual read against the predicted variance by MIDI context, on 1c and on MAESTRO (2026-12-03) | what the rows cannot place is treated as noise and is not; the reading makes that a tested claim, in the objective's own units | none needed |
 | D26 | a home for residual structure that shows (a context-dependent noise variance; the generic row on any mode of the instrument; a general MIDI-driven term at zero for zero context), in the plan's next revision, after step 2's first reading (2026-12-03) | unmodelled structure biases the parameters that can mimic it and is never played; "go wide and then see what the gradient rewards" (the owner) | step 2's residual-by-context reading: which contexts hold structure, and how much |
+| D27 | the attack as built: seven octave-band gains per key on piano A's waveform; the waveform itself is open, not kept by the owner's rule (2026-12-04) | none on record for the bands (the first night's choice) or for keeping the waveform (the agent's untested belief that a strike in music cannot give an attack); the owner: "that sounds incorrect" | a waveform per key taught by all of that key's strikes, on a known answer, once the strike times are placed |
 
 ## 6. What it rests on, untested
 
@@ -674,9 +686,10 @@ part" becomes two, both with every part in the model.
   - The pedal's change to a struck note's own decay is larger: up to +9 dB at 2-4 s on Pianoteq (`interactions.md`
     2), and the fundamental's T60 rises 40-65 % on one real grand (read, `interactions.md` 4).
   - Step 1b covers one kind of per-key error, not the Yamaha's.
-- **U4. Piano A's inner structure and attack waveform, with the numbers adapted, are near enough to the Yamaha.**
-  The owner accepted the beating. What another piano's structure costs is measured on Pianoteq in 1b and 1d; on the
-  Yamaha only the ear tells. The missing partials (2) are untested.
+- **U4. Piano A's inner structure, with the numbers adapted, is near enough to the Yamaha.** The owner accepted the
+  beating. What another piano's structure costs is measured on Pianoteq in 1b and 1d; on the Yamaha only the ear
+  tells. Piano A's attack waveform and the missing partials are in the build without the rule's reason (2): what
+  they cost on the Yamaha is untested, and whether the music can teach them is open.
 - **U5. Per-strike posterior blocks are good enough for the log-determinant's term.** It enters every parameter
   that changes the columns or the weights (3). The left-out part matters most where strikes overlap (chords, the
   pedal). There the partials that carry a note's power are the least separable: on Pianoteq, partials 2-4 reach
@@ -727,5 +740,9 @@ part" becomes two, both with every part in the model.
 
 ## 8. Open for the owner
 
-- **Q1.** May a partial the scaffold lacks be added from the music? Adding one is structure taken from music, which
-  the direction rules out for a key's inner structure. Without it, those partials are never played (2).
+- **Q1.** May a partial the scaffold lacks be added from the music? As first written, this said adding one is
+  structure taken from music, which the direction rules out. That misread the rule. By the rule as the owner states
+  it (1, 2026-12-04), the answer follows (my reading; the owner has not been asked about these partials by name):
+  yes, if the music can teach it. What is left is a test, not the owner's question: whether the music can teach a
+  partial the bank lacks, and likewise a key's attack waveform (2, D27). Neither is run. Until then those partials
+  are not played and the attack keeps piano A's waveform.

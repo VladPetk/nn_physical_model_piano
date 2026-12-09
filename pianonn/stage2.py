@@ -22,6 +22,7 @@ with a path).
 """
 
 import math
+import os
 import numpy as np
 import torch
 
@@ -29,7 +30,7 @@ from . import grown, grown_ctx as gc
 
 SR = grown.SR
 BLK = gc.BLK
-NM = 1024                 # MDCT hop (frames of 2 NM)
+NM = int(os.environ.get("PIANONN_NM", "1024"))   # MDCT hop (frames of 2 NM); the time grid test sets it (scripts/stage2_grid.py)
 HLEN = 3 * SR             # the path's length
 NREG = 8
 DIRECT = int(0.030 * SR)  # the path's direct part

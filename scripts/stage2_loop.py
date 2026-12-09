@@ -531,6 +531,9 @@ class Loop:
         if self.fit_em:
             self.em_collect(full, a_f, t0 - w0)
         mark("em")
+        post = getattr(self, "post", None)             # rung H: the strikes' times (scripts/stage2_h.py)
+        post_info = post(full, a_f, src, w0, t0, w1) if post is not None else None
+        mark("post")
         sg.drop_window(full, self.th)
         if lead is not None:
             sg.drop_window(lead, self.th)
@@ -539,7 +542,7 @@ class Loop:
         rec = {"step": self.step_n, "pid": src.pid[-24:], "w0": w0 / SR, "t0": t0 / SR, "w1": w1 / SR, "bits": bits,
                "k": inf_f["iters"], "res": inf_f["resid"][-1], "k_lead": k_l, "res_lead": r_l,
                "t_build": t_build, "t_grad": t_grad, "sec": time.perf_counter() - t_start, "path_step": pstep,
-               "strikes": full["P"].D.S, "phases": tm, "path_alpha": palpha}
+               "strikes": full["P"].D.S, "phases": tm, "path_alpha": palpha, "post": post_info}
         return rec
 
     def path_data_grad(self, W, a):
@@ -576,6 +579,8 @@ class Loop:
         with torch.no_grad():
             lg = th.prior_logg(D)
             soft = (lg - th.pow_off[pc.kc, pc.vb])
+            em_mean = getattr(self, "em_mean", None)   # rung H: the amplitudes' prior mean (the power is about it)
+            mu = em_mean(P) if em_mean is not None else None
             on = D.on
             keep = (on >= lead_len) & (on <= D.T - 5 * SR) & ~W["cont"]
             for k in np.unique(D.key[keep]):
@@ -587,6 +592,8 @@ class Loop:
                 off = torch.as_tensor(D.off[ss], device=self.dev)
                 ix = off[:, None] + torch.arange(K, device=self.dev)[None, :]
                 x = a[ix].to(torch.complex128)
+                if mu is not None:
+                    x = x - mu[ix]
                 E = x[:, :, None] * x.conj()[:, None, :] + Cc
                 Q0 = torch.stack([torch.as_tensor(D.pinv2(int(s_)), device=self.dev) for s_ in ss])
                 scl = torch.exp(-0.5 * soft[ix]).to(torch.complex128)
@@ -795,6 +802,8 @@ def train(loop, minutes, evals, stop_rel=0.005, stop_steps=50, eval_every=25, ck
                 f"{rec['strikes']} strikes: {rec['bits']:+.3f} bits/sample; solve {rec['k']} it to {rec['res']:.0e} "
                 f"(lead {rec['k_lead']} to {rec['res_lead']:.0e}); {rec['sec']:.1f} s (solves and gradients {rec['t_grad']:.1f}, "
                 f"build {tb:.1f} on the side); path step {rec['path_step']:.1e} (blocks at {rec['path_alpha'][0]:.2f}{' median' if loop.path.PER_REGISTER else ''}, {rec['path_alpha'][1]:.1e} of their minimiser's length, times eta)")
+            if rec.get("post"):
+                log("      " + rec["post"])
             if rec["k"] >= loop.kcap or rec["k_lead"] >= loop.kcap:
                 log(f"      ALARM: a solve passed the cap of {loop.kcap} iterations (it went on to {loop.tol:.0e}, limit {loop.kmax})")
             elif rec["k"] > 60:

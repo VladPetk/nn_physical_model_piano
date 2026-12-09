@@ -41,6 +41,7 @@ def spread_kernel(N=NM, ngrid=256, W=KW, b0=300):
     power whose frequency sits at (b0 + 0.5 + (i + 0.5) / ngrid - 0.5) bins (offset in [-0.5, 0.5) of bin b0's centre
     ... stored by offset grid), divided by N (so a frame of a stationary partial of power P holds N P K over the bins).
     Returns (K [ngrid, 2W + 1], offsets [ngrid] in bins relative to bin b0's centre, captured share [ngrid])."""
+    b0 = min(b0, N // 2)                 # a hop under 600 (the time grid's test): the reference bin inside the grid
     n = np.arange(2 * N)
     b = np.arange(N)
     w = np.sin(np.pi * (n + 0.5) / (2 * N))

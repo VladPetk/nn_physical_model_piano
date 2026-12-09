@@ -854,16 +854,19 @@ def cmd_F(a):
     # a.rows_draw 0: the players without the rows' random parts (decision, 2026-12-04: as trained, the contact row's
     # variance is +19 to +48 dB over the recording's own coefficient energy at its top 1 % of coefficients, so its draws
     # drown the piano; runs/two_stage/rungF/contact/contact_vs_y.py)
-    outdir = "samples/night2_stage2" if a.rows_draw else "samples/night2_stage2_norows"
+    outdir = a.outdir or ("samples/night2_stage2" if a.rows_draw else "samples/night2_stage2_norows")
     os.makedirs(outdir, exist_ok=True)
-    log = L.logger(os.path.join("runs/two_stage/rungF", "log.txt"))
+    log = L.logger(os.path.join(a.log_dir or "runs/two_stage/rungF", "log.txt"))
+    global HELD_CROP
+    if a.piece:                                # another held-out piece (2026-12-04: the first one is one texture throughout)
+        L.MAESTRO_HELD, HELD_CROP = a.piece, a.crop
     src = held_source()
     T = src.T_data
     y = src.y[:, :T].astype(np.float64)
 
     def session(run):
         fp = os.path.join("runs/two_stage", run, "fit.pt")
-        hp = os.path.join("runs/two_stage", run, "heldout", "ckpt.pt")
+        hp = a.held_fmt.format(run=run)            # the session's held-out per-piece numbers for this piece
         if not os.path.exists(fp):
             return None
         th = L.init_theta_1c(models, damp, dev)
@@ -890,7 +893,7 @@ def cmd_F(a):
         xg = player_x(G[0], src, models, dev) + (rows_x(G[0], G[1], G[3], src, models, dev) if a.rows_draw else 0.0)
         versions["rung G"] = through_path(G[0].h, G[2], xg, T)
     names = list(versions)
-    starts = (26.0, 65.0, 104.0)
+    starts = tuple(float(v) for v in a.starts.split(","))
     Lc = int(20 * SR)
     key = []
     lr = np.random.default_rng(2026 if a.rows_draw else 2027)
@@ -909,14 +912,14 @@ def cmd_F(a):
             log(f"   passage {i + 1} ({t:.0f}-{t + 20:.0f} s), {fn}: {n}; channel correlation {cc:.2f}; level "
                 f"{10 * np.log10(np.mean(clips[n] ** 2) + 1e-30):.1f} dB before the passage's gain {20 * np.log10(g):+.1f} dB")
     open(os.path.join(outdir, "key.txt"), "w").write(
-        f"Second night's listening set (2026-12-04): {L.MAESTRO_HELD}, three 20 s passages at {starts} s; one common gain per passage "
+        f"Second night's listening set (2026-12-04): {L.MAESTRO_HELD}, {len(starts)} passages of 20 s at {starts} s; one common gain per passage "
         "(its loudest clip's peak at -1 dBFS); no added floor; 24 kHz float WAV, stereo.\n"
         "recording: MAESTRO's audio.\n"
         "scaffold: the scaffold's numbers (the bank's dampers, no generic pedal decay, no rows), the modal player with rung B's 1 ms rise and table, through rung E's path and held-out gains.\n"
         "rung E: the scaffold's per-key numbers with rung E's dampers, pedal law and generic pedal decay, " + rows_txt + ", through rung E's path and held-out gains.\n"
         "rung G: rung G's adapted numbers, dampers and pedals " + rows_txt + ", through rung G's path and held-out gains.\n\n" +
         "\n".join(key) + "\n")
-    log(f"   written: {outdir}/passage[1-3]_[{'ABCD'[:len(names)]}].wav and key.txt")
+    log(f"   written: {outdir}/passage[1-{len(starts)}]_[{'ABCD'[:len(names)]}].wav and key.txt")
 
 
 if __name__ == "__main__":
@@ -928,6 +931,12 @@ if __name__ == "__main__":
     ap.add_argument("--table", type=int, default=1)
     ap.add_argument("--rows_draw", type=int, default=1)
     ap.add_argument("--inner", default="own")
+    ap.add_argument("--piece", default="")          # F: a held-out piece other than stage2_loop.MAESTRO_HELD
+    ap.add_argument("--crop", type=float, default=HELD_CROP)
+    ap.add_argument("--starts", default="26,65,104")
+    ap.add_argument("--outdir", default="")
+    ap.add_argument("--log_dir", default="")
+    ap.add_argument("--held_fmt", default="runs/two_stage/{run}/heldout/ckpt.pt")
     ap.add_argument("--rung", default="E")
     ap.add_argument("--parts", default="static,train,held,free")
     ap.add_argument("--held_minutes", type=float, default=5.0)
