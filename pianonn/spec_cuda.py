@@ -125,7 +125,7 @@ class Plan:
         b.nx = int(xoff[-1])
         b.xoff = t(xoff[:-1], torch.int64)
         ei = np.zeros((len(el), 13), np.int32)
-        ei[:, 0], ei[:, 1], ei[:, 2], ei[:, 3], ei[:, 4] = blo, nb, pt, R, B.K[pt]
+        ei[:, 0], ei[:, 1], ei[:, 2], ei[:, 3], ei[:, 4] = blo, nb, pt, R, B.nm[pt]
         ei[:, 10], ei[:, 11] = clip.reg[s], mode == "late"
         ei[:, 12] = pt + B.n * ((sg < 0) + 2 * (mode == "early"))
         b.ei = ei
@@ -240,17 +240,20 @@ class State:
         fa, pl, B, dev, ns = clip.plan.fa, clip.plan, clip.bank, clip.dev, clip.ns
         self.lvl, self.dec, self.att = (v.detach() for v in B.params(P))
         self.on = on
-        self.sc = clip.scale * torch.exp(self.lvl[clip.sp_p_t])
+        self.ls, self.att = fa.strike_numbers(clip, self.lvl, self.att, P.lvl_sp, P.att_s)           # per strike from here on
+        self.sc = clip.scale * torch.exp(self.ls)
         self.sc32 = self.sc.to(F32)
         self.on_c, self.er, self.gate = fa._event_times(clip, on)
         self.a = -B.rate * torch.exp(self.dec)[:, None] / SR
         self.w = TWO_PI * B.f * clip.pitch / SR
         self.damp = B.damp.to(F32)
         # per class of frames and strike: the frame's start, the onset, the last sample that counts
+        self.up = self.er < self.gate
+        if not pl.cls:                                              # no random part in any strike
+            return
         self.s0c = np.stack([((self.on_c - pre) // hm) * hm for _, pre, hm, _ in pl.cls])
         last = np.stack([clip.content + clip.Lp + reach if mode != "early" else np.full(ns, 1 << 30) for mode, _, _, reach in pl.cls])
         self.strk = _i32(np.stack([self.s0c, np.broadcast_to(self.on_c, self.s0c.shape), last], -1).reshape(-1, 3), dev)
-        self.up = self.er < self.gate
 
 
 def _i32(v, dev):
@@ -291,7 +294,7 @@ def _synth_args(clip, b, st):
 def _start_wave(clip, st):
     """The starts' waveforms [ns, Lw], cut to the clip, their first samples and the cut's mask."""
     dev = clip.dev
-    ga = torch.exp(st.att).to(F32)[torch.as_tensor(clip.key_ix, device=dev)]
+    ga = torch.exp(st.att).to(F32)
     a0 = st.on - sm.LEAD + clip.start_delay
     t = torch.as_tensor(a0, device=dev)[:, None] + torch.arange(clip.Lw, device=dev)[None, :]
     ok = (t >= 0) & (t < clip.T)
@@ -391,7 +394,9 @@ def _levels(clip, P, on, acc, D=None):
             del X
     if clip.mu:
         assert D is None, "the time search does not know the repeatable part"
-        fa._starts(clip, P, st.att, on, _Sink(clip, acc), only_mu=True)
+        fa._means(clip, P, on, _Sink(clip, acc))
+    if not pl.cls and len(clip.mu) == clip.ns:                      # nothing but repeatable parts: no pulses, no ringing
+        return
     W = _pulse_stack(clip, fa._pulse_weights(clip, st.sc, st.dec, on))
     t0, onc = _pulse_args(clip, st)
     for g in clip.pulses:
@@ -411,7 +416,7 @@ def backward(clip, P, on, G):
     ext, fa, pl, B, dev, ns = get(), clip.plan.fa, clip.plan, clip.bank, clip.dev, clip.ns
     st = State(clip, P, on)
     z64 = lambda *n: torch.zeros(*n, dtype=F64, device=dev)
-    g_lvl, g_dec, g_att, g_on, g_w = z64(B.n), z64(B.n), z64(len(B.keys), sm.NB), z64(ns), z64(())
+    g_sp, g_dec, g_att, g_on, g_w = z64(len(clip.sp_s)), z64(B.n), z64(ns, sm.NB), z64(ns), z64(())
     # the late grids' G: the cubic's transpose
     Ge = torch.cat([G.to(F32), torch.zeros(clip.F.next + 1 - clip.F.ntot, device=dev)])
     if len(clip.F.late_ix):
@@ -431,7 +436,7 @@ def backward(clip, P, on, G):
         ext.synth_adj(gm, ge, X, Xb, *args, mt.contiguous(), H, b.n, SR, fa.WHALF)
         del X, Xb
         ae, we = st.a[b.pt_t], st.w[b.pt_t] * b.sg[:, None]
-        g_lvl.index_add_(0, b.pt_t, ge[:, 0])
+        g_sp.index_add_(0, b.sp, ge[:, 0])
         g_on.index_add_(0, clip.sp_s_t[b.sp], 2 * ge[:, 1])
         g_dec.index_add_(0, b.pt_t, (2 * gm[:, :, 0] * ae).sum(1))
         g_w = g_w + (-2 * gm[:, :, 1] * we).sum()
@@ -451,11 +456,15 @@ def backward(clip, P, on, G):
             U[:, -1] *= 2
             gw.index_add_(0, b.st, torch.fft.irfft(U, b.n, norm="forward")[:, :clip.Lw])
             del X, Xb, U, ph
-        g_att.index_add_(0, torch.as_tensor(clip.key_ix, device=dev), (torch.einsum("st,sbt->sb", gw * ok, clip.start_w[clip.start_ix]) * ga).double())
+        g_att += (torch.einsum("st,sbt->sb", gw * ok, clip.start_w[clip.start_ix]) * ga).double()
+    if not pl.cls and len(clip.mu) == clip.ns:
+        m = fa.means_backward(clip, P, on, Ge)
+        return dict(lvl=z64(B.n).index_add_(0, clip.sp_p_t, m["lvl_sp"]), dec=m["dec"], att=z64(len(B.keys), sm.NB).index_add_(0, clip.key_ix_t, m["att_s"]),
+                    lvl_sp=m["lvl_sp"], att_s=m["att_s"], cents=g_w, on=m["on"], dmp=m["dmp"])          # cents: not built for the repeatable part
     # the pulses and the ringing: their cells through the kernels, their amplitudes through autograd
     with torch.enable_grad():
-        lv, dc, at = (v.clone().requires_grad_(True) for v in (st.lvl, st.dec, st.att))
-        sc = clip.scale * torch.exp(lv[clip.sp_p_t])
+        lv, dc, at = (v.clone().requires_grad_(True) for v in (st.ls, st.dec, st.att))
+        sc = clip.scale * torch.exp(lv)
         W = _pulse_stack(clip, fa._pulse_weights(clip, sc, dc, on))
         amps, times = fa._edge_amps(clip, P, sc, dc, at, on)
         amps_t = torch.stack(amps, 1)
@@ -469,18 +478,13 @@ def backward(clip, P, on, G):
         gA = z64(ns, 7)
         ext.edges_adj(gA, g_on, Ge, *_edge_args(clip, st, amps, times))
         tot = (W * gW).sum().double() + (amps_t * gA).sum()
-        if clip.mu:
-            sk = _Surrogate(clip, Ge)
-            lv_, dc_, at_ = P.lvl, P.dec, P.att
-            Q = P.copy()
-            for i, k in enumerate(B.keys):
-                q = slice(int(B.p0[i]), int(B.p0[i + 1]))
-                Q.lvl[k], Q.dec[k], Q.att[k] = lv[q], dc[q], at[i]
-            fa._starts(clip, Q, at, on, sk, only_mu=True)
-            tot = tot + sk.tot
         gl, gd, ga_ = torch.autograd.grad(tot, (lv, dc, at), allow_unused=True)
     z = lambda v, like: v if v is not None else torch.zeros_like(like)
-    return dict(lvl=g_lvl + z(gl, g_lvl), dec=g_dec + z(gd, g_dec), att=g_att + z(ga_, g_att), cents=g_w * math.log(2) / 1200, on=g_on)
+    if clip.mu:
+        m = fa.means_backward(clip, P, on, Ge)
+        g_sp, g_dec, g_att, g_on = g_sp + m["lvl_sp"], g_dec + m["dec"], g_att + m["att_s"], g_on + m["on"]
+    g_sp, g_att = g_sp + z(gl, g_sp), g_att + z(ga_, g_att)
+    return dict(lvl=z64(B.n).index_add_(0, clip.sp_p_t, g_sp), dec=g_dec + z(gd, g_dec), att=z64(len(B.keys), sm.NB).index_add_(0, clip.key_ix_t, g_att), lvl_sp=g_sp, att_s=g_att, cents=g_w * math.log(2) / 1200, on=g_on)
 
 
 def _rows_back(ext, Ge, X, Xb, g, n, rs, strk, mode, fa):

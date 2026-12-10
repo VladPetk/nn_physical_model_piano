@@ -156,7 +156,7 @@ class Bank:
         n = int(self.p0[-1])
         f, rate, K = np.zeros((n, KM)), np.ones((n, KM)), np.zeros(n, int)
         L, Le = np.zeros((n, KM, KM), complex), np.zeros((n, KM, KM), complex)
-        self.kidx, self.re = np.zeros(n, int), np.zeros(n, int)
+        self.kidx, self.re, self.nm = np.zeros(n, int), np.zeros(n, int), np.zeros(n, int)             # key, early columns, modes
         t = np.linspace(0, TE1 + 0.03, 160)
         for a, x in enumerate(kd):
             lo = P.lam_override.get(self.keys[a]) if P is not None else None
@@ -166,7 +166,7 @@ class Bank:
                 i = self.p0[a] + ci
                 m, r = L0.shape
                 assert m <= KM
-                self.kidx[i], K[i] = a, r
+                self.kidx[i], K[i], self.nm[i] = a, r, m
                 f[i] = ff[ix].mean()
                 f[i, :m], rate[i, :m] = ff[ix], fr[ix]
                 L[i, :r, :m] = L0.T
@@ -193,6 +193,12 @@ class Bank:
     def params(self, P):
         """The trained numbers as flat tensors: lvl [np], dec [np], att [nk, NB]."""
         return (torch.cat([P.lvl[k] for k in self.keys]), torch.cat([P.dec[k] for k in self.keys]), torch.stack([P.att[k] for k in self.keys]))
+
+
+def strike_numbers(clip, lvl, att, lvl_sp=None, att_s=None):
+    """Per (strike, partial) the log level, per strike the start's log gains: the key's plus the strike's own when given."""
+    l, a = lvl[clip.sp_p_t], att[clip.key_ix_t]
+    return (l if lvl_sp is None else l + lvl_sp), (a if att_s is None else a + att_s)
 
 
 def _tables(a, dw):
@@ -240,6 +246,7 @@ class Clip:
         self.ns = len(S)
         key_ix = np.array([B.keys.index(int(k)) for k in S.key])
         self.key_ix = key_ix
+        self.key_ix_t = torch.as_tensor(key_ix, device=dev)
         self.pitch = 2.0 ** (P.cents / 1200.0)
         if path is None:
             self.path, self.reg, self.Lp = None, np.zeros(self.ns, int), 0
@@ -260,11 +267,12 @@ class Clip:
             for i in np.nonzero(S.key == k)[0]:
                 sw[sp_s == i] += np.asarray(vb)[:, int(np.argmin(np.abs(vels - S.vel[i])))]
         self.sp_s, self.sp_p = sp_s, sp_p
+        self.sp0 = np.concatenate([[0], np.cumsum(B.ncl[key_ix])])[:-1]               # each strike's first row
         self.scale = torch.as_tensor(g * np.exp(sw) / 4.0, dtype=F64, device=dev)
         self.sp_s_t, self.sp_p_t = torch.as_tensor(sp_s, device=dev), torch.as_tensor(sp_p, device=dev)
         # content of each strike (samples): its 90 dB cut as the reference has it (the slowest mode, 15 % margin for the decays' moves)
-        self.cut = np.array([sm.life(0.85 * B.kd[key_ix[i]].rate.min() * math.exp(float(P.dec[int(S.key[i])].detach().min())),
-                                     min(int(S.end[i]), 1 << 30), B.kd[key_ix[i]].damp) for i in range(self.ns)])
+        self.cut = np.array([B.kd[key_ix[i]].life(0.85 * B.kd[key_ix[i]].rate.min() * math.exp(float(P.dec[int(S.key[i])].detach().min())),
+                                                  min(int(S.end[i]), 1 << 30)) for i in range(self.ns)])
         self.on0 = S.on.copy()
         self.maxmove = int(round(0.020 * SR)) + 1
         self.gated = self.on0 + self.cut + self.maxmove > self.T                    # sounds past the clip's end: cut there
@@ -567,10 +575,17 @@ class Clip:
         if P.start_cut is not None:
             W = W * (np.arange(W.shape[-1]) - sm.LEAD < P.start_cut)
         self.start_w = torch.as_tensor(W, dtype=F32, device=dev)
-        self.start_delay = np.array([int(P.start_delay.get(int(k), 0)) for k in S.key])
+        self.start_delay = np.array([int(P.start_delay.get(int(k), 0)) + int(P.start_shift.get(i, 0)) for i, k in enumerate(S.key)])
         self.Lw = W.shape[-1]
         self.start_m = [self.start_w.double().sum(-1), (self.start_w.double() * torch.arange(self.Lw, device=dev)).sum(-1)]
-        self.mu = {int(i): np.asarray(m) for i, m in P.mu.items()}
+        self.mu = {int(i): np.atleast_2d(np.asarray(m)) for i, m in P.mu.items()}                  # [members, modes]
+        self.mem_w = {}                                                                             # the members' starts [M, NB, Lw], per (key, velocity, soft pedal)
+        self.mem_s = {i: np.asarray(P.weight.get(i, np.full(len(m), 1.0 / len(m)))) for i, m in self.mu.items()}
+        self.cls = {int(i): np.asarray(c) for i, c in P.cls.items()}
+        for i, w in P.start_m.items():
+            q = (int(S.key[i]), float(S.vel[i]), float(S.soft[i]))
+            if q not in self.mem_w:
+                self.mem_w[q] = torch.as_tensor(w, dtype=F32, device=dev)
         self.st_classes = []
         st = F.ste
         e = F.edge
@@ -645,12 +660,14 @@ def expected_flat(clip, P, delta=None, sink=None):
             return spec_cuda.expected_flat(clip, P, on)
     sk = sink or GridSink(clip)
     lvl, dec, att = clip.bank.params(P)
-    sc = clip.scale * torch.exp(lvl[clip.sp_p_t])
     with torch.no_grad():
+        ls, att = strike_numbers(clip, lvl, att, P.lvl_sp, P.att_s)
+        sc = clip.scale * torch.exp(ls)
         for c in clip.chunks:
             _near(clip, c, sc, dec, on, sk)
         _pulses(clip, sc, dec, on, sk)
         _starts(clip, P, att, on, sk)
+        _means(clip, P, on, sk)
         _edges(clip, P, sc, dec, att, on, sk)
         if sink is None:
             return upsample(clip, sk.acc)
@@ -669,10 +686,19 @@ def backward_torch(clip, P, G, delta=None):
     parts = [lambda sc, dec, att, sk, c=c: _near(clip, c, sc, dec, on, sk) for c in clip.chunks]
     parts += [lambda sc, dec, att, sk: _pulses(clip, sc, dec, on, sk), lambda sc, dec, att, sk: _starts(clip, P, att, on, sk),
               lambda sc, dec, att, sk: _edges(clip, P, sc, dec, att, on, sk)]
+    if clip.mu:
+        g = means_backward(clip, P, on, Ge)
+        g["lvl"] = torch.zeros(clip.bank.n, dtype=F64, device=clip.dev).index_add(0, clip.sp_p_t, g["lvl_sp"])
+        g["att"] = torch.zeros(len(clip.bank.keys), sm.NB, dtype=F64, device=clip.dev).index_add(0, clip.key_ix_t, g["att_s"])
+        for i, k in enumerate(clip.bank.keys):
+            q = slice(int(clip.bank.p0[i]), int(clip.bank.p0[i + 1]))
+            for leaf, v in ((P.lvl[k], g["lvl"][q]), (P.dec[k], g["dec"][q]), (P.att[k], g["att"][i])):
+                leaf.grad = v.clone() if leaf.grad is None else leaf.grad + v
     for f in parts:
         sk = spec_cuda._Surrogate(clip, Ge)
         lvl, dec, att = clip.bank.params(P)
-        f(clip.scale * torch.exp(lvl[clip.sp_p_t]), dec, att, sk)
+        ls, att = strike_numbers(clip, lvl, att, P.lvl_sp, P.att_s)
+        f(clip.scale * torch.exp(ls), dec, att, sk)
         if torch.is_tensor(sk.tot) and sk.tot.requires_grad:
             sk.tot.backward()
 
@@ -883,22 +909,13 @@ def _edge_amps(clip, P, sc, dec, att, on):
     # the deterministic part: the start (its first moment too, it is long) and the repeatable part's two events
     m0 = m1 = torch.zeros(ns, dtype=F64, device=dev)
     if clip.with_start:
-        ga = torch.exp(att)[torch.as_tensor(clip.key_ix, device=dev)]
+        ga = torch.exp(att)
         m0 = (ga * clip.start_m[0][clip.start_ix]).sum(1)
         m1 = (ga * clip.start_m[1][clip.start_ix]).sum(1)
-    d1, d2 = torch.zeros(ns, dtype=F64, device=dev), torch.zeros(ns, dtype=F64, device=dev)
-    for i, mu in clip.mu.items():
-        kd = sm.key_data(int(clip.S.key[i]))
-        k0 = int(B.p0[clip.key_ix[i]])
-        M_ = np.zeros((len(kd.clusters), KM), complex)
-        for ci, c in enumerate(kd.clusters):
-            ix = kd.mix[c][0]
-            M_[ci, :len(ix)] = np.asarray(mu)[ix]
-        q = slice(k0, k0 + len(kd.clusters))
-        Mt = torch.as_tensor(M_, device=dev) * torch.exp(0.5 * P.lvl[int(clip.S.key[i])])[:, None]
-        e_ = torch.polar(torch.exp(a[q] * m[i]), torch.remainder(w[q] * m[i], TWO_PI)) * float(up[i])
-        d1 = d1.index_add(0, torch.tensor([i], device=dev), (Mt * A[q]).sum().real[None])
-        d2 = d2.index_add(0, torch.tensor([i], device=dev), (Mt * Dk[q] * e_).sum().real[None])
+    d1 = d2 = torch.zeros(ns, dtype=F64, device=dev)
+    if clip.mu:                                        # _means has them in frames of the reference's length: nothing to add
+        plain = torch.as_tensor([i not in clip.mu for i in range(ns)], device=dev)
+        m0, m1 = m0 * plain, m1 * plain
     return (e11, e22, e12, m0, m1, d1, d2), (on_c, t1, t2, on - sm.LEAD + clip.start_delay)
 
 
@@ -909,7 +926,6 @@ def _edge_limits(clip, on, on_c):
     cs = next(c for c in clip.st_classes if F.edge[c.ix[0]])
     los = ((on - sm.LEAD - cs.reach) // cs.hm) * cs.hm
     his = on + clip.Lw + cs.reach + min(clip.Lp, int(START_PATH_S * SR))
-    his = np.where([i in clip.mu for i in range(ns)], on_c + clip.content + clip.Lp + cs.reach, his)
     ed = F.edge & ~F.wide
     out = [(on_c - int(EARLY_PRE_C * SR), on_c + int(TE1 * SR), los, his)]
     if ed.any():
@@ -954,38 +970,30 @@ def _edges(clip, P, sc, dec, att, on, sk):
             sk.add(torch.arange(ns, device=dev)[q], torch.full((cell.shape[0],), int(F.base[fi]), device=dev), nc, cell, lev * g2)
 
 
-def _starts(clip, P, att, on, sk, only_mu=False):
-    """The start (with the mean amplitudes' sum when a strike has one): one real waveform per strike, every filter."""
+def _starts(clip, P, att, on, sk):
+    """The start of the strikes without a repeatable part: one real waveform per strike, every filter."""
     dev = clip.dev
-    if not clip.with_start and not clip.mu:
+    if not clip.with_start:
         return
     plain = np.array([i for i in range(clip.ns) if i not in clip.mu], int)
-    ga = torch.exp(att).to(F32)[torch.as_tensor(clip.key_ix, device=dev)]
+    ga = torch.exp(att).to(F32)
     for c in clip.st_classes:
         Lps = min(clip.Lp, int((START_PATH_S if c.reach < 0.2 * SR else 3.0) * SR))
-        jobs = []
-        if clip.with_start and len(plain) and not only_mu:
-            need = clip.Lw + Lps + 2 * c.reach + c.hm + 2
-            n = _nfft(need + c.guard, c.hm)
-            per = max(1, int(clip.mem // (8 * n * 4)))
-            jobs += [(plain[i:i + per], n, need) for i in range(0, len(plain), per)]
-        for i in clip.mu:
-            need = int(max(clip.Lw, min(clip.content[i], clip.T - clip.on0[i] + clip.maxmove)) + clip.Lp + 2 * c.reach + c.hm + 2)
-            jobs.append((np.array([i]), _nfft(need + c.guard, c.hm), need))
-        for si, n, need in jobs:
+        if not len(plain):
+            return
+        need = clip.Lw + Lps + 2 * c.reach + c.hm + 2
+        n = _nfft(need + c.guard, c.hm)
+        per = max(1, int(clip.mem // (8 * n * 4)))
+        for si in [plain[i:i + per] for i in range(0, len(plain), per)]:
             st = torch.as_tensor(si, device=dev)
             a0 = on[si] - sm.LEAD + clip.start_delay[si]
-            X = torch.zeros(len(si), n // 2 + 1, dtype=C64, device=dev)
             s0 = ((on[si] - sm.LEAD - c.reach) // c.hm) * c.hm
             b = torch.arange(n // 2 + 1, device=dev)
-            if clip.with_start:
-                wav = torch.einsum("sb,sbt->st", ga[st], clip.start_w[clip.start_ix[st]])
-                t = torch.as_tensor(a0, device=dev)[:, None] + torch.arange(clip.Lw, device=dev)[None, :]
-                wav = wav * ((t >= 0) & (t < clip.T))
-                X = torch.fft.rfft(wav, n) * _cis(b[None, :] * torch.as_tensor(a0 - s0, device=dev)[:, None], n)
-            if len(si) == 1 and int(si[0]) in clip.mu:
-                X = X + _mean_spectrum(clip, P, int(si[0]), on, n, s0[0])[None, :]
-            H = clip.H(n, Lps if Lps < clip.Lp and not clip.mu else None)
+            wav = torch.einsum("sb,sbt->st", ga[st], clip.start_w[clip.start_ix[st]])
+            t = torch.as_tensor(a0, device=dev)[:, None] + torch.arange(clip.Lw, device=dev)[None, :]
+            wav = wav * ((t >= 0) & (t < clip.T))
+            X = torch.fft.rfft(wav, n) * _cis(b[None, :] * torch.as_tensor(a0 - s0, device=dev)[:, None], n)
+            H = clip.H(n, Lps if Lps < clip.Lp else None)
             if H is not None:
                 X = X * H[torch.as_tensor(clip.reg[si], device=dev)]
             s0t = torch.as_tensor(s0, device=dev)
@@ -1007,42 +1015,210 @@ def _starts(clip, P, att, on, sk, only_mu=False):
                            cell[:, None, :].expand(-1, nf, -1).reshape(-1, L), lev.reshape(-1, L))
 
 
-def _mean_spectrum(clip, P, i, on, n, s0):
-    """The spectrum (bins 0..n/2 of a frame starting at s0) of Re sum_j mu_j phi_j for strike i."""
-    dev = clip.dev
-    k = int(clip.S.key[i])
-    kd = sm.key_data(k)
-    ci = torch.as_tensor([kd.clusters.index(c) for c in kd.cl], device=dev)
-    on_c, er, gate = _event_times(clip, on)
-    on_c, er, g = int(on_c[i]), int(er[i]), int(gate[i])
-    pre = on_c - int(on[i])
-    a = -torch.as_tensor(kd.rate, dtype=F64, device=dev) * torch.exp(P.dec[k][ci]) / SR
-    w = torch.as_tensor(TWO_PI * kd.f * clip.pitch / SR, dtype=F64, device=dev)
-    mu = torch.as_tensor(clip.mu[i], dtype=C128, device=dev) * torch.exp(0.5 * P.lvl[k][ci])
-    d = kd.damp / SR
-    b = torch.arange(n // 2 + 1, device=dev)
-    X = torch.zeros(n // 2 + 1, dtype=C64, device=dev)
+MBLK = 4096                  # samples of one block of the mean's waveform
 
-    def piece(a, mu, sg, q):
-        """64 modes' part; with a graph it is computed again in the backward rather than kept."""
-        ev = lambda m: torch.polar(torch.exp(a * m), sg * torch.remainder(w[q] * m, TWO_PI))
-        m0 = (mu if sg > 0 else mu.conj()) * 0.5 * ev(pre)
-        dw = _wrap(sg * w[q][:, None] - b[None, :].double() * (TWO_PI / n)).to(F32)
-        A, Qf = _tables(a.to(F32)[:, None], dw)
-        Qd, Dk = _damped(torch.tensor(d, device=dev, dtype=F32), a.to(F32)[:, None], dw, Qf)
-        x = (m0.to(C64)[:, None] * A).sum(0)
-        if er < g:
-            x = x + ((m0 * ev(er)).to(C64)[:, None] * Dk).sum(0) * _cis(b * er, n)
-        if g < clip.cut[i]:
-            cg = m0 * ev(g) * math.exp(-d * max(g - er, 0))
-            x = x - (cg.to(C64)[:, None] * (Qd if er < g else Qf)).sum(0) * _cis(b * g, n)
-        return x
-    for sg in (1, -1):
-        for q0 in range(0, len(a), 64):
-            q = slice(q0, q0 + 64)
-            args = (a[q], mu[q], sg, q)
-            X = X + (torch.utils.checkpoint.checkpoint(piece, *args, use_reentrant=False) if torch.is_grad_enabled() else piece(*args))
-    return X * _cis(b * (on_c - s0), n)
+
+def _mean_jobs(clip, on):
+    """The strikes with a repeatable part, batched by key and frame: [((strikes [m], members [m]), frame length, frames' first samples)],
+    a row per member. The frames carry the reference's margin (the looks' longest reach) on both sides of the strike's whole content."""
+    M, hm = clip.edge_M + 64, clip.E.hmax
+    out = {}
+    for i in clip.mu:
+        lead = max(sm.LEAD - int(clip.start_delay[i]), sm.LEAD)
+        s0 = ((on[i] - lead - M) // hm) * hm
+        rel = int(clip.S.end[i]) + clip.bank.kd[clip.key_ix[i]].damper.wave.shape[1] if clip.bank.kd[clip.key_ix[i]].damper is not None and clip.S.end[i] < 1 << 39 else 0
+        end = min(on[i] + max(int(clip.cut[i]), clip.Lw + int(clip.start_delay[i]), rel), clip.T) + clip.Lp + M
+        out.setdefault((int(clip.key_ix[i]), _nfft(int(max(end - s0, hm)), hm)), []).extend([(i, s0, q) for q in range(len(clip.mu[i]))])
+    jobs = []
+    for (_, n), v in sorted(out.items()):
+        per = max(1, int(clip.mem * 5 // (8 * n * 4)))
+        jobs += [((np.array([x[0] for x in v[q:q + per]]), np.array([x[2] for x in v[q:q + per]])), n, np.array([x[1] for x in v[q:q + per]])) for q in range(0, len(v), per)]
+    return jobs
+
+
+def _exp_sum(W, lam, n):
+    """[m, n] Re sum_k W[m, k] exp(lam[k] t), t = 0 .. n - 1, in blocks of MBLK."""
+    dev = W.device
+    nb = -(-max(n, 1) // MBLK)
+    tb = torch.arange(nb, device=dev, dtype=F64) * MBLK
+    phi = torch.exp(lam[:, None] * torch.arange(min(MBLK, max(n, 1)) if nb == 1 else MBLK, device=dev, dtype=F64)[None]).to(C64)      # [K, MBLK]
+    Z = (W[:, None, :] * torch.exp(lam[None, :] * tb[:, None])[None]).to(C64)                                      # [m, nb, K]
+    return (Z @ phi).real.reshape(len(W), -1)[:, :n]
+
+
+def _mean_waves(clip, row, n, s0, on, lvl, dec, att, dmp=None):
+    """[m, n] the repeatable part's waveforms of one key's rows (strikes, members) (the mean amplitudes' modes and the start) on frames from s0.
+    lvl [m, ncl], att [m, NB] per strike, dec [ncl] the key's (leaves when a gradient is wanted)."""
+    dev = clip.dev
+    si, mi = row
+    kd = clip.bank.kd[clip.key_ix[si[0]]]
+    ci = torch.as_tensor([kd.clusters.index(c) for c in kd.cl], device=dev)
+    lam = torch.complex(-torch.as_tensor(kd.rate, dtype=F64, device=dev) * torch.exp(dec[ci]) / SR,
+                        torch.as_tensor(TWO_PI * kd.f * clip.pitch / SR, dtype=F64, device=dev))
+    mu = torch.as_tensor(np.stack([clip.mu[int(i)][q] for i, q in zip(si, mi)]), dtype=C128, device=dev) * torch.exp(0.5 * lvl[:, ci])
+    Lc = int(max(min(clip.T - on[i], clip.cut[i]) for i in si))
+    x = _exp_sum(mu, lam, Lc)                                                                                      # from the onset
+    tau = torch.arange(x.shape[1], device=dev)
+    ont = torch.as_tensor(on[si], device=dev)[:, None]
+    env = torch.ones(x.shape[1], device=dev)
+    env[:RISE] = 0.5 * (1 - torch.cos(math.pi * tau[:RISE] / RISE))
+    over = torch.clamp(tau[None] - torch.as_tensor(np.minimum(clip.S.end[si], 1 << 40), device=dev)[:, None], min=0)
+    place = lambda v, a: torch.zeros(len(si), n, device=dev).scatter_add(1, *_into(v, a, n))
+    cut, s0t = torch.as_tensor(clip.cut[si], device=dev)[:, None], torch.as_tensor(s0, device=dev)[:, None]
+    end = np.minimum(clip.S.end[si], 1 << 40)
+    law = kd.damper is not None and kd.damper.law is not None
+    if law:
+        x = x * env[None] * (over == 0)                                          # the key-up's own sample is free (the law is 0 dB there)
+    elif kd.damper is not None:
+        x = x * env[None]
+    else:
+        x = x * env[None] * torch.exp(-(kd.damp / SR) * over.to(F64)).to(F32)
+    out = place(x * (tau[None] < cut), ont + tau[None] - s0t)
+    Lu = int(np.max(np.minimum(clip.T - on[si], clip.cut[si]) - end))
+    if law and Lu > 0:
+        # after the key-up: the modes from their state there, without their own decay, times the partial's law: one exponential per knot interval
+        kn = kd.damper.knots
+        et = torch.as_tensor(np.minimum(end, 1 << 30), device=dev)
+        live = torch.as_tensor(end < 1 << 30, device=dev)[:, None]
+        W = mu * torch.exp(lam[None] * et[:, None]) * live
+        om = 1j * lam.imag
+        pt = np.array([[dict(kd.damper.parts(int(e))).get(h, 0.0) for h in (0, 1)] for e in end])
+        xa = 0.0
+        for h in (0, 1):                                                         # the short holds' law, the long ones'
+            if not pt[:, h].any():
+                continue
+            lw = torch.as_tensor(kd.damper.law[h], dtype=F64, device=dev)
+            lw = (lw if dmp is None else lw * torch.exp(dmp[:, None]))[ci]                                          # [K, knots]
+            Wh = W * torch.as_tensor(pt[:, h], device=dev)[:, None]
+            seg = []
+            for q in range(len(kn) - 1):
+                a, b = int(kn[q]), int(min(kn[q + 1], Lu))
+                if b <= a:
+                    break
+                sl_ = (lw[:, q + 1] - lw[:, q]) / float(kn[q + 1] - kn[q])
+                seg.append(_exp_sum(Wh * torch.exp(om * a + lw[:, q])[None], om + sl_, b - a))
+            xa = xa + torch.cat(seg, 1)
+        u = torch.arange(xa.shape[1], device=dev)[None] + et[:, None]
+        ri = torch.where(u < RISE, 0.5 * (1 - torch.cos(math.pi * u / RISE)), torch.ones((), device=dev))
+        ok = (u < cut) & (torch.arange(xa.shape[1], device=dev)[None] > 0)
+        out = out + place(xa * ri * ok, ont + u - s0t)
+    if kd.damper is not None and (end < 1 << 30).any():
+        L = kd.damper.wave.shape[1]
+        w = torch.as_tensor(np.stack([kd.damper.off(clip.S.end[i] + kd.rep.times(clip.S.vel[i])[1]) if clip.S.end[i] < 1 << 30 else np.zeros(L) for i in si]), dtype=F32, device=dev)
+        out = out + place(w, ont + torch.as_tensor(np.minimum(end, 1 << 30), device=dev)[:, None] + torch.arange(L, device=dev)[None] - s0t)
+    if clip.with_start:
+        if clip.mem_w:
+            W0 = torch.stack([clip.mem_w[int(clip.S.key[i]), float(clip.S.vel[i]), float(clip.S.soft[i])][q] for i, q in zip(si, mi)])
+        else:
+            W0 = clip.start_w[clip.start_ix[torch.as_tensor(si, device=dev)]]
+        if kd.damper is not None and (clip.S.end[si] < clip.Lw).any():                                              # released within the start: damped with it
+            e = {int(i): kd.damper.start_gains(np.arange(clip.Lw) - sm.LEAD + int(clip.start_delay[i]) - int(min(clip.S.end[i], 1 << 30))) for i in set(si.tolist())}
+            g, h = (torch.as_tensor(np.stack([e[int(i)][q] for i in si]), dtype=F32, device=dev) for q in (0, 1))
+            W0 = W0 * g[:, None] + kd.damper.knock(W0) * h
+        w = torch.einsum("sb,sbt->st", torch.exp(att).to(F32), W0)
+        a0 = torch.as_tensor(on[si] - sm.LEAD + clip.start_delay[si] - s0, device=dev)[:, None]
+        out = out + place(w, a0 + torch.arange(clip.Lw, device=dev)[None])
+    t = torch.as_tensor(s0, device=dev)[:, None] + torch.arange(n, device=dev)[None]
+    return out * ((t >= 0) & (t < clip.T))
+
+
+def _into(v, a, n):
+    """scatter_add's arguments for values v at places a, those outside [0, n) set to nothing."""
+    ok = (a >= 0) & (a < n)
+    return torch.where(ok, a, 0), v * ok
+
+
+def _mean_levels(clip, row, n, s0, x, sk, move=None):
+    """The waveforms' levels in every filter over the strike's number of members, added into the sink. move [m]: a shift in samples (0; for its gradient)."""
+    dev, F = clip.dev, clip.F
+    si = row[0]
+    share = torch.as_tensor([clip.mem_s[int(i)][q] for i, q in zip(*row)], device=dev, dtype=F32)[:, None, None]
+    X = torch.fft.rfft(x, n)
+    H = clip.H(n)
+    if H is not None:
+        X = X * H[torch.as_tensor(clip.reg[si], device=dev)]
+    if move is not None:
+        om = torch.arange(n // 2 + 1, device=dev, dtype=F64) * (TWO_PI / n)
+        X = X * torch.polar(torch.ones(1, device=dev, dtype=F64), -(om[None] * move[:, None])).to(C64)
+    st, s0t = torch.as_tensor(si, device=dev), torch.as_tensor(s0, device=dev)
+    cls = torch.as_tensor([clip.cls[int(i)][q] for i, q in zip(*row)], device=dev)[:, None] * (F.next + 1) if clip.cls else 0      # a grid per class
+    f0 = 0
+    for li, l in enumerate(clip.E.looks):
+        for gi, g in enumerate(l.groups):
+            nf, h = len(g["ix"]), g["hop"]
+            lev = clip.E.band(X, n, li, gi) * share                                          # [m, nf, n / h]
+            cell = torch.div(s0t, h, rounding_mode="floor")[:, None] + torch.arange(lev.shape[-1], device=dev)[None]
+            base = torch.as_tensor(F.base[f0:f0 + nf], device=dev)
+            sk.add(st[:, None].expand(-1, nf).reshape(-1), (base[None].expand(len(si), -1) + cls).reshape(-1), int(F.nc[f0]),
+                   cell[:, None].expand(-1, nf, -1).reshape(-1, cell.shape[-1]), lev.reshape(-1, lev.shape[-1]))
+            f0 += nf
+
+
+def _means(clip, P, on, sk):
+    """The repeatable part (the mean amplitudes' modes and the start, one waveform per strike): its levels."""
+    with torch.no_grad():
+        for si, n, s0 in _mean_jobs(clip, on):
+            _mean_levels(clip, si, n, s0, _mean_waves(clip, si, n, s0, on, *_mean_numbers(clip, P, si[0])), sk)
+
+
+def _mean_numbers(clip, P, si):
+    """lvl [m, ncl], dec [ncl], att [m, NB], dmp [ncl] of one key's strikes si."""
+    k = int(clip.S.key[si[0]])
+    ncl = len(P.lvl[k])
+    l, a = P.lvl[k].detach()[None].repeat(len(si), 1), P.att[k].detach()[None].repeat(len(si), 1)
+    if P.lvl_sp is not None:
+        l = l + torch.stack([P.lvl_sp[clip.sp0[i]:clip.sp0[i] + ncl] for i in si]).detach()
+    if P.att_s is not None:
+        a = a + P.att_s[torch.as_tensor(si, device=clip.dev)].detach()
+    return l, P.dec[k].detach().clone(), a, P.dmp[k].detach().clone()
+
+
+class _SplitSink:
+    def __init__(self, clip, ncls):
+        self.n, self.acc = clip.F.next, torch.zeros(ncls * (clip.F.next + 1), device=clip.dev)
+
+    add = GridSink.add
+
+
+def split_levels(clip, P, ncls, delta=None):
+    """A clip of member strikes with classes (P.cls): [ncls, ntot] the levels per class."""
+    on = clip.on0 + (0 if delta is None else np.asarray(delta, np.int64))
+    sk = _SplitSink(clip, ncls)
+    _means(clip, P, on, sk)
+    return sk.acc.reshape(ncls, -1)[:, :clip.F.ntot]
+
+
+def split_backward(clip, P, G, delta=None):
+    """means_backward for G [ncls, ntot], a gradient per class."""
+    on = clip.on0 + (0 if delta is None else np.asarray(delta, np.int64))
+    pad = torch.zeros(G.shape[0], clip.F.next + 1 - clip.F.ntot, device=clip.dev)
+    return means_backward(clip, P, on, torch.cat([G.to(F32), pad], 1).reshape(-1))
+
+
+def means_backward(clip, P, on, Ge):
+    """d (sum of G x the repeatable part's level) / d its numbers: lvl_sp [nsp], dec [np], att_s [ns, NB], dmp [np], on [ns]."""
+    B, dev = clip.bank, clip.dev
+    z = lambda *n: torch.zeros(*n, dtype=F64, device=dev)
+    g = dict(lvl_sp=z(len(clip.sp_s)), dec=z(B.n), att_s=z(clip.ns, sm.NB), on=z(clip.ns), dmp=z(B.n))
+    for si, n, s0 in _mean_jobs(clip, on):
+        row, si = si, si[0]
+        a = int(clip.key_ix[si[0]])
+        q = slice(int(B.p0[a]), int(B.p0[a + 1]))
+        with torch.enable_grad():
+            lv = [v.requires_grad_(True) for v in (*_mean_numbers(clip, P, si), z(len(si)))]
+            x = _mean_waves(clip, row, n, s0, on, *lv[:4])
+            sk = spec_cuda._Surrogate(clip, Ge)
+            _mean_levels(clip, row, n, s0, x, sk, lv[4])
+            d = torch.autograd.grad(sk.tot, lv, allow_unused=True)
+        d = [v if v is not None else torch.zeros_like(u) for v, u in zip(d, lv)]
+        for j, i in enumerate(si):
+            g["lvl_sp"][clip.sp0[i]:clip.sp0[i] + d[0].shape[1]] += d[0][j]
+        st = torch.as_tensor(si, device=dev)
+        g["dec"][q] += d[1]
+        g["att_s"].index_add_(0, st, d[2])
+        g["dmp"][q] += d[3]
+        g["on"].index_add_(0, st, d[4])
+    return g
 
 
 def expected(E, P, S, sigma2, path=None, clip=None, delta=None):

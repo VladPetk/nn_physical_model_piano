@@ -1,0 +1,604 @@
+"""Fits one key's numbers to Pianoteq's real notes with the loudness loss (held notes), and reads the result on the takes
+that were held out (runs/spec_notes/<run>/).
+
+    python scripts/spec_fit.py fit RUN [--keys 21,29] [--wrong] [--floor -54] [--free_noise] [--on_draws]
+    python scripts/spec_fit.py report RUN
+
+A key's twelve velocities lie one after another in one long clip (10 s each: 2 s silence, 6 s held, 2 s released). Takes 0
+and 1 of ten velocities are fitted; velocities 50 and 90 take the mean (in log) of their neighbours' numbers. Cells whose
+window reaches the key-up get no weight in the held step. Numbers per key: the level of every partial, the same per velocity,
+the decay of every partial, the start's seven band gains per velocity, a time offset per velocity (by search, whole samples).
+Priors (decisions): level 6 dB; per velocity 3 dB and 1 dB from one velocity to the next; decay 30 %; start 6 dB and 2 dB from
+one velocity to the next; offset 1 ms. They are multiplied by PW: all the cells of a partial share one strike's amplitude,
+which the loss does not know (it adds the cells as if they were independent), so it counts a strong partial's evidence about
+its level 200-600 times (one take says a partial's level to about 2 dB; the loss's curve says 0.08 dB: m1_repeat/log.txt,
+truth); with PW 1 the numbers per velocity follow each take's own scatter (d1_draws).
+"""
+import argparse
+import math
+import os
+import time
+
+import numpy as np
+import torch
+
+import spec_notes as N
+from spec_notes import C, SR, fa, sl, sm
+
+DB = math.log(10) / 10                 # a dB of power in log units
+NV = len(N.VELS)
+FI = [N.VELS.index(v) for v in N.FIT_V]
+SEG = N.T
+now = lambda: time.strftime("%Y-%m-%d %H:%M")
+F64 = torch.float64
+
+
+class Grid:
+    """The long clip's grid: engine, weights, regions, segment (velocity) of every cell."""
+
+    def __init__(self, dev, nseg=NV, hold=N.HOLD):
+        self.S = S = N.Setup(dev, nseg * SEG)
+        t = S.t * SR
+        self.seg = np.clip((t // SEG).astype(int), 0, nseg - 1)
+        tl = t - self.seg * SEG
+        win = np.concatenate([np.repeat(l.win[g["ix"]], S.E.n // g["hop"]) for l in S.looks for g in l.groups]) * SR
+        inside = S.keep & (tl - win >= 0.020 * SR) & (tl + win <= SEG - 0.020 * SR)
+        self.rg = np.where(tl < N.PRE, 0, np.where(tl < N.PRE + 0.040 * SR, 1, np.where(tl < N.PRE + 0.6 * SR, 2, np.where(tl < N.PRE + hold, 3, 4))))
+        self.keep = torch.as_tensor(inside, device=dev)
+        held = inside & (tl + win <= N.PRE + hold)
+        fitv = np.isin(self.seg, FI)
+        self.w_all = S.wk * torch.as_tensor(inside, device=dev)
+        self.w_fit = S.wk * torch.as_tensor(held & fitv, device=dev)
+        self.w_upto = S.wk * torch.as_tensor(inside & fitv, device=dev)          # the cells after the key-up too (--after)
+        self.segt = torch.as_tensor(self.seg, device=dev)
+        self.base = torch.as_tensor(((self.seg * 3 + S.li) * N.NR + self.rg) * N.NO + S.oct, device=dev)
+        self.dev = dev
+
+    def floor(self, db):
+        return self.S.floor(db)
+
+
+def takes_long(k, floor, seed=0):
+    """[3, NV SEG] the three takes of every velocity, one after another, each with its own noise (the seeds of milestone 0)."""
+    out = np.zeros((3, NV * SEG))
+    for vi, v in enumerate(N.VELS):
+        for t, y in enumerate(N.main_takes(k, v)):
+            out[t, vi * SEG:(vi + 1) * SEG] = y + N.noise(SEG, floor, [k, v, t, int(-floor)])
+    return out
+
+
+class KeyFit:
+    def __init__(self, g, k, floor, log, on_draws=False):
+        self.g, self.k, self.log, self.floor = g, k, log, floor
+        dev = g.dev
+        scaffold = sm.SCAFFOLD
+        sm.set_scaffold(None)                                                 # the classes of the bins: from the old bank, as milestone 0
+        N.key_setup(k)
+        P = sm.Params([k], dev)
+        S0 = sm.Strikes([k] * NV, N.VELS, [vi * SEG + N.PRE for vi in range(NV)], [N.HOLD] * NV)
+        with torch.no_grad():
+            self.fl = g.floor(floor)
+            b = fa.Clip(g.S.E, P, S0)
+            self.off = fa.expected_flat(b, P) < 0.01 * self.fl                # the unfitted bank under 1 % of the noise: the classes of milestone 0
+            del b
+        sm.set_scaffold(scaffold)
+        self.kd = kd = sm.key_data(k).use_repeat(N.FIT_T, N.HELD_V)
+        P = sm.Params([k], dev)
+        self.Q, self.S2 = sm.repeat(P, S0)                                     # the model: every fitted take a member
+        self.c = fa.Clip(g.S.E, self.Q, self.S2)
+        self.cx = fa.Clip(g.S.E, sm.repeat(P, S0, "each")[0], self.S2)         # for the fit: each take scored on a prediction without it
+        # the takes 0, 1 (fitted) and 2 (held out); or on_draws draws of the model to fit and one held out (then the last of A)
+        self.nd = int(on_draws)
+        if self.nd:
+            self.A = torch.cat([g.S.levels(y[None]) for y in self.draws(self.nd + 1, 91)])
+        else:
+            self.A = g.S.levels(takes_long(k, floor))
+        self.ncl = len(kd.clusters)
+        self.delta = np.zeros(NV, np.int64)
+        z = lambda *n: torch.zeros(*n, dtype=F64, device=dev)
+        self.x = dict(lvl=z(self.ncl), vb=z(len(FI), self.ncl), dec=z(self.ncl), att=z(len(FI), sm.NB), noise=z(1), dmp=z(self.ncl))
+        self.after, self.w = False, g.w_fit
+        # scales of the variables (L-BFGS works on x / unit)
+        self.unit = dict(lvl=0.5 * DB, vb=0.5 * DB, dec=0.05, att=0.5 * DB, noise=0.05, dmp=0.05)
+        self.free_noise, self.pw = False, 1.0
+        self.M = z(NV, len(FI))                              # velocities from the fitted ones (50 and 90: the neighbours' mean)
+        for vi in range(NV):
+            if vi in FI:
+                self.M[vi, FI.index(vi)] = 1
+            else:
+                self.M[vi, FI.index(vi - 1)] = self.M[vi, FI.index(vi + 1)] = 0.5
+        p = np.exp(np.log(kd.rep.p).mean(0))
+        self.energy = p / p.sum()
+        self.neval = 0
+
+    def draws(self, n, seed):
+        """Yields n draws of the model at the table's numbers as long clips: per strike the members' mean plus normal weights on their
+        deviations (as spec_model.render_gpu draws a strike of members), the noise added."""
+        c, dev = self.c, self.g.dev
+        with torch.no_grad():
+            W = []
+            for row, nf, s0 in fa._mean_jobs(c, c.on0):
+                x = fa._mean_waves(c, row, nf, s0, c.on0, *fa._mean_numbers(c, self.Q, row[0]))
+                W += [(int(i), int(q), int(s), x[j].cpu()) for j, (i, q, s) in enumerate(zip(*row, s0))]
+            by = [[(q, s, x) for i, q, s, x in W if i == v] for v in range(NV)]
+            for r in range(n):
+                rng = np.random.default_rng([self.k, r, seed])
+                y = rng.standard_normal(NV * SEG) * 10 ** (self.floor / 20)
+                for v in range(NV):
+                    w = c.mem_s[v]
+                    xi = rng.standard_normal(len(w)) * np.sqrt(w)
+                    co = w * (1 - xi.sum()) + xi                             # mean + sum xi (member - mean)
+                    for q, s, x in by[v]:
+                        a, b = max(s, 0), min(s + len(x), NV * SEG)
+                        y[a:b] += co[q] * x[a - s:b - s].numpy()
+                yield y
+
+    def params(self, x=None):
+        x = x or self.x
+        P = self.Q.copy()
+        P.lvl[self.k], P.dec[self.k], P.dmp[self.k] = x["lvl"].detach(), x["dec"].detach(), x["dmp"].detach()
+        P.lvl_sp = (self.M @ x["vb"].detach()).reshape(-1)
+        P.att_s = self.M @ x["att"].detach()
+        return P
+
+    def prior(self, x):
+        """Value and gradient of the priors (natural units: half squares)."""
+        v, g = 0.0, {q: torch.zeros_like(t) for q, t in x.items()}
+
+        def add(q, sd, diff=False):
+            nonlocal v
+            t = x[q].detach()
+            u = (t[1:] - t[:-1]) / sd if diff else t / sd
+            v += float(0.5 * (u ** 2).sum())
+            if diff:
+                g[q][1:] += u / sd
+                g[q][:-1] -= u / sd
+            else:
+                g[q] += u / sd
+        add("lvl", 6 * DB); add("vb", 3 * DB); add("vb", 1 * DB, True); add("dec", 0.3); add("dmp", 0.3)
+        add("att", 6 * DB / 2); add("att", 2 * DB / 2, True)
+        v += float(0.5 * np.sum((self.delta[FI] / (0.001 * SR)) ** 2))
+        return self.pw * v, {q: self.pw * t for q, t in g.items()}
+
+    def level(self, x=None, delta=None):
+        with torch.no_grad():
+            E = fa.expected_flat(self.c, self.params(x), self.delta if delta is None else delta)
+            return E + self.fl * torch.exp((x or self.x)["noise"]).float()
+
+    def crossed(self, x=None, delta=None):
+        """[2, ntot] for takes 0 and 1: the expected level (with the noise) of the model without that take."""
+        L = fa.split_levels(self.cx, self.params(x), 3, self.delta if delta is None else delta)
+        fl = self.fl * torch.exp((x or self.x)["noise"]).float()
+        return torch.stack([L[1] + L[2] + fl, L[0] + L[2] + fl])
+
+    def evaluate(self, x, grad=True):
+        g, w = self.g, self.w
+        if self.nd:
+            return self._evaluate_draws(x, grad)
+        rl, rg_ = self._releases(x, grad) if self.after and self.kd.damper is not None else (0.0, {})
+        with torch.no_grad():
+            Ex = self.crossed(x)
+            tot, Gt = 0.0, []
+            for t in N.FIT_T:
+                E = torch.where(w > 0, Ex[t], torch.ones_like(Ex[t]))
+                r = torch.where(w > 0, self.A[t] / E, torch.ones_like(E))
+                tot += float((w.double() * (r.double() - torch.log(r.double()) - 1)).sum())
+                Gt.append(w * (1 - r) / E)
+            G = Gt[0] + Gt[1]
+        self.neval += 1
+        tot += rl
+        pv, pg = self.prior(x)
+        if not grad:
+            return tot, pv
+        b = fa.split_backward(self.cx, self.params(x), torch.stack([Gt[1], Gt[0], G]), self.delta)
+        ls = b["lvl_sp"].reshape(NV, self.ncl)
+        out = dict(lvl=ls.sum(0), vb=self.M.T @ ls, dec=b["dec"], dmp=b["dmp"], att=self.M.T @ b["att_s"])
+        out["noise"] = (G.double() * self.fl * math.exp(float(x["noise"]))).sum()[None] if self.free_noise else torch.zeros(1, dtype=F64, device=g.dev)
+        for q, v in rg_.items():
+            out[q] = out[q] + v
+        return tot + pv, {q: out[q] + pg[q] for q in out}
+
+    def _releases(self, x, grad):
+        """The loss of velocity 40's three releases (held 0.1, 0.3, 1 s; the takes the damper's law was read on beside the ones held 6 s) and its
+        gradient: fitted to the 6 s key-ups alone the law leaves the short holds (fit5_n74: velocity 90's releases from 3.6 to 5.2 dB at the 90 %)."""
+        if not hasattr(self, "rc"):
+            S, seg, rg, ok = release_grid(self.g.dev)
+            y, st = release_takes(self.k, self.floor)
+            n = len(RH)                                                      # velocity 40's alone
+            Q, S2 = sm.repeat(sm.Params([self.k], self.g.dev), sm.Strikes(st.key[:n], st.vel[:n], st.on[:n], st.end[:n]))
+            w = S.wk * torch.as_tensor(ok & (seg < len(RH)), device=self.g.dev)
+            self.rc = (fa.Clip(S.E, Q, S2), Q, S.levels(y[None])[0], S.floor(self.floor), w, self.M[[N.VELS.index(RV[0])] * n])
+        c, Q, A, fl, w, M = self.rc
+        P = Q.copy()
+        P.lvl[self.k], P.dec[self.k], P.dmp[self.k] = x["lvl"].detach(), x["dec"].detach(), x["dmp"].detach()
+        P.lvl_sp, P.att_s = (M @ x["vb"].detach()).reshape(-1), M @ x["att"].detach()
+        l, b = fa.loss_grad(c, P, A, fl * torch.exp(x["noise"]).float(), w, grad=grad)
+        if not grad:
+            return float(l), {}
+        ls = b["lvl_sp"].reshape(len(M), self.ncl)
+        return float(l), dict(lvl=ls.sum(0), vb=M.T @ ls, dec=b["dec"], dmp=b["dmp"], att=M.T @ b["att_s"])
+
+    def _evaluate_draws(self, x, grad):
+        """As evaluate for draws of the model itself: every draw scored on the whole model (a draw is no member)."""
+        w = self.w
+        with torch.no_grad():
+            E = torch.where(w > 0, self.level(x), torch.ones_like(self.fl))
+            tot, G = 0.0, torch.zeros_like(E)
+            for t in range(self.nd):
+                r = torch.where(w > 0, self.A[t] / E, torch.ones_like(E))
+                tot += float((w.double() * (r.double() - torch.log(r.double()) - 1)).sum())
+                G += w * (1 - r) / E
+        self.neval += 1
+        pv, pg = self.prior(x)
+        if not grad:
+            return tot, pv
+        b = fa.split_backward(self.cx1, self.params(x), G[None], self.delta)
+        ls = b["lvl_sp"].reshape(NV, self.ncl)
+        out = dict(lvl=ls.sum(0), vb=self.M.T @ ls, dec=b["dec"], dmp=b["dmp"], att=self.M.T @ b["att_s"], noise=torch.zeros(1, dtype=F64, device=self.g.dev))
+        return tot + pv, {q: out[q] + pg[q] for q in out}
+
+    def seg_loss(self, delta):
+        """[NV] the loss of the fitted takes per velocity at these offsets."""
+        w = self.w
+        Ex = self.crossed(None, delta) if not self.nd else [self.level(None, delta)] * self.nd
+        o = 0.0
+        for t in (range(self.nd) if self.nd else N.FIT_T):
+            E = torch.where(w > 0, Ex[t], torch.ones_like(Ex[t]))
+            r = torch.where(w > 0, self.A[t] / E, torch.ones_like(E)).double()
+            o = o + torch.bincount(self.g.segt, w.double() * (r - torch.log(r) - 1), minlength=NV)
+        self.neval += 1
+        return o.cpu().numpy()
+
+    def search(self, steps):
+        """Every velocity's offset moved by the best of steps (samples), all velocities at once."""
+        sd = 0.001 * SR
+        L = np.stack([self.seg_loss(self.delta + s) + self.pw * 0.5 * ((self.delta + s) / sd) ** 2 for s in steps])
+        d = np.array(steps)[L.argmin(0)]
+        d[[i for i in range(NV) if i not in FI]] = 0
+        self.delta = self.delta + d
+        for vi in range(NV):
+            if vi not in FI:
+                self.delta[vi] = int(round(0.5 * (self.delta[vi - 1] + self.delta[vi + 1])))
+        return d
+
+    def lbfgs(self, iters):
+        names = [q for q in self.x if (q != "noise" or self.free_noise) and (q != "dmp" or self.after)]
+        X = [(self.x[q] / self.unit[q]).detach().clone().requires_grad_(True) for q in names]
+        opt = torch.optim.LBFGS(X, lr=1.0, max_iter=iters, history_size=30, line_search_fn="strong_wolfe", tolerance_grad=1e-9, tolerance_change=1e-9, max_eval=int(iters * 1.5))
+        hist = []
+
+        def closure():
+            x = dict(self.x)
+            x.update({q: (v.detach() * self.unit[q]) for q, v in zip(names, X)})
+            t, g = self.evaluate(x)
+            for q, v in zip(names, X):
+                v.grad = g[q] * self.unit[q]
+            hist.append(t)
+            return torch.tensor(t, dtype=F64)
+        opt.step(closure)
+        self.x.update({q: (v.detach() * self.unit[q]) for q, v in zip(names, X)})
+        return hist
+
+    def plant(self):
+        s = torch.as_tensor((-1.0) ** np.arange(self.ncl), device=self.g.dev)
+        self.x["lvl"], self.x["dec"] = 3 * DB * s, -math.log(1.1) * s
+        if self.after and self.kd.damper is not None and self.kd.damper.law is not None:
+            self.x["dmp"] = math.log(1.1) * s
+        self.x["att"] = torch.full_like(self.x["att"], -6 * DB / 2)
+
+    def fit(self, rounds=12, iters=25, tmax=420.0):
+        t0 = time.perf_counter()
+        l0 = sum(self.evaluate(self.x, False))
+        hist, pv0 = [l0], self.prior(self.x)[0]
+        why = "the cap of rounds"
+        for r in range(rounds):
+            d = self.search(range(-48, 49, 8) if r == 0 else (-4, -2, -1, 0, 1, 2, 4))
+            if r == 0:
+                d = d + self.search(range(-6, 7, 1))
+            h = self.lbfgs(iters)
+            hist.append(min(h))
+            if r in (0, 1, 3) or r % 4 == 3:
+                self.log(f"      key {self.k} round {r + 1}: {self.neval} evaluations, {time.perf_counter() - t0:.0f} s, loss {hist[-1]:.1f} (start {l0:.1f}); largest move of an offset this round {np.abs(d).max()} samples")
+            if r > 0 and hist[-2] - hist[-1] < max(2e-7 * hist[-1], 1.0) and np.abs(d).max() <= 1:
+                why = "stalled (the loss fell by under 1 or 2e-7 of itself over a round, no offset moved by more than a sample)"
+                break
+            if time.perf_counter() - t0 > tmax:
+                why = "the time cap"
+                break
+        self.log(f"   key {self.k}: {why} after round {r + 1}, {self.neval} evaluations, {time.perf_counter() - t0:.0f} s; loss {l0:.1f} -> {hist[-1]:.1f} (the priors' part {self.prior(self.x)[0]:.1f}); the loss alone {l0 - pv0:.1f} -> {self.evaluate(self.x, False)[0]:.1f}")
+        return hist
+
+    @property
+    def cx1(self):
+        return self.c
+
+    def bins(self):
+        """Per velocity, look, region, octave, class: the sum over the cells of take / expected for each take, and the cells' number; the loss of
+        take 2 and of takes 0-1 over the held cells."""
+        g = self.g
+        nb = NV * 3 * N.NR * N.NO * 2
+        b = (g.base * 2 + self.off.long())[g.keep]
+        E = self.level()
+        R = np.stack([torch.bincount(b, (self.A[t] / E)[g.keep].double(), minlength=nb).cpu().numpy() for t in ((0, 1, self.nd) if self.nd > 1 else (0, 1, 2))], 1)
+        n = torch.bincount(b, minlength=nb).cpu().numpy()
+        sh = (NV, 3, N.NR, N.NO, 2)
+        return np.moveaxis(R, 1, 0).reshape((3,) + sh), n.reshape(sh)
+
+
+# the release set: velocity 40 (the damper's law was read there, spec_damp.py) and 90 (held out), held 0.1, 0.3 and 1 s, one take each
+RV, RH, RSEG = (40, 90), (0.1, 0.3, 1.0), 5 * SR
+RW = ((-10.0, 0.0), (0.0, 0.06), (0.06, 0.2), (0.2, 0.6), (0.6, 1.9))            # s after the key-up: held, then four windows
+RNAMES = ("held", "0-60 ms", "60-200", "200-600", "0.6-1.9 s")
+_RG = []
+
+
+def release_grid(dev):
+    """(setup, strike, window, cells read) of the release set's six strikes one after another."""
+    if not _RG:
+        S = N.Setup(dev, 6 * RSEG)
+        t = S.t * SR
+        seg = np.clip((t // RSEG).astype(int), 0, 5)
+        win = np.concatenate([np.repeat(l.win[g["ix"]], S.E.n // g["hop"]) for l in S.looks for g in l.groups])
+        u = (t - seg * RSEG - N.PRE) / SR - np.array(RH * 2)[seg]
+        rg = np.full(len(t), -1)
+        for i, (a, b) in enumerate(RW):
+            rg[(u >= a) & (u < b)] = i
+        tl = u + np.array(RH * 2)[seg]
+        ok = S.keep & (rg >= 0) & (tl > 0) & (tl + win + N.PRE / SR < RSEG / SR) & ((u + win < 0) | (u >= 0))
+        _RG.append((S, seg, rg, ok))
+    return _RG[0]
+
+
+def release_takes(k, floor):
+    y = np.concatenate([N.load("release", k, v, 0, h, RSEG) + N.noise(RSEG, floor, [k, v, int(10 * h), 77]) for v in RV for h in RH])
+    return y, sm.Strikes([k] * 6, [v for v in RV for _ in RH], [i * RSEG + N.PRE for i in range(6)], [int(round(h * SR)) for _ in RV for h in RH])
+
+
+def release_bins(f):
+    """[strike, look, window, octave] the sum of take / expected, the count, over the cells where the model is over a tenth of the noise."""
+    dev, k = f.g.dev, f.k
+    S, seg, rg, ok = release_grid(dev)
+    y, st = release_takes(k, f.floor)
+    Q, S2 = sm.repeat(sm.Params([k], dev), st)
+    x = f.x
+    Q.lvl[k], Q.dec[k], Q.dmp[k] = x["lvl"].detach(), x["dec"].detach(), x["dmp"].detach()
+    vi = [N.VELS.index(v) for v in RV for _ in RH]
+    Q.lvl_sp, Q.att_s = (f.M[vi] @ x["vb"].detach()).reshape(-1), f.M[vi] @ x["att"].detach()
+    with torch.no_grad():
+        m = fa.expected_flat(fa.Clip(S.E, Q, S2), Q)
+        fl = S.floor(f.floor)
+        a = S.levels(y[None])[0]
+        on = (m > 0.1 * fl).cpu().numpy()
+        r = (a / (m + fl)).double().cpu().numpy()
+    q = ok & on
+    b = ((seg * 3 + S.li) * 5 + rg) * 8 + S.oct
+    sh = (6, 3, 5, 8)
+    return np.bincount(b[q], r[q], minlength=720).reshape(sh), np.bincount(b[q], minlength=720).reshape(sh)
+
+
+# the soft set: velocities 30, 70, 112, two takes each, held 4 s
+SV, SSEG = (30, 70, 112), 7 * SR
+SW = ((-0.5, 0.0), (0.0, 0.04), (0.04, 0.6), (0.6, 4.0), (4.0, 4.9))             # s after the note-on
+_SG = []
+
+
+def soft_bins(f):
+    """As release_bins for the takes with the soft pedal down: [strike (velocity, take), look, window, octave]."""
+    dev, k = f.g.dev, f.k
+    if not _SG:
+        S = N.Setup(dev, 6 * SSEG)
+        t = S.t * SR
+        seg = np.clip((t // SSEG).astype(int), 0, 5)
+        win = np.concatenate([np.repeat(l.win[g["ix"]], S.E.n // g["hop"]) for l in S.looks for g in l.groups])
+        tl = (t - seg * SSEG - N.PRE) / SR
+        rg = np.full(len(t), -1)
+        for i, (a, b) in enumerate(SW):
+            rg[(tl >= a) & (tl < b)] = i
+        _SG.append((S, seg, rg, S.keep & (rg >= 0) & (tl + win < 5.0) & (tl - win > -1.97) & ((tl + win < 4.0) | (tl >= 4.0))))
+    S, seg, rg, ok = _SG[0]
+    z = np.load(os.path.join(sm.SCAFFOLD, "table", f"key{k}.npz"))
+    sv = list(z["soft_vels"])
+    y = np.concatenate([sm.shifted(N.load("soft", k, v, t, 4.0, SSEG)[None], np.array([z["soft_lag"][sv.index(v), t] * SR]))[0] + N.noise(SSEG, f.floor, [k, v, t, 55]) for v in SV for t in (0, 1)])
+    st = sm.Strikes([k] * 6, [v for v in SV for _ in (0, 1)], [i * SSEG + N.PRE for i in range(6)], [4 * SR] * 6, [1.0] * 6)
+    Q, S2 = sm.repeat(sm.Params([k], dev), st)
+    x = f.x
+    Q.lvl[k], Q.dec[k], Q.dmp[k] = x["lvl"].detach(), x["dec"].detach(), x["dmp"].detach()
+    vi = [N.VELS.index(v) for v in SV for _ in (0, 1)]
+    Q.lvl_sp, Q.att_s = (f.M[vi] @ x["vb"].detach()).reshape(-1), f.M[vi] @ x["att"].detach()
+    with torch.no_grad():
+        m = fa.expected_flat(fa.Clip(S.E, Q, S2), Q)
+        fl = S.floor(f.floor)
+        a = S.levels(y[None])[0]
+        on = (m > 0.1 * fl).cpu().numpy()
+        r = (a / (m + fl)).double().cpu().numpy()
+    q = ok & on
+    b = ((seg * 3 + S.li) * 5 + rg) * 8 + S.oct
+    sh = (6, 3, 5, 8)
+    return np.bincount(b[q], r[q], minlength=720).reshape(sh), np.bincount(b[q], minlength=720).reshape(sh)
+
+
+def describe(f, log):
+    x = {q: v.detach().cpu().numpy() for q, v in f.x.items()}
+    w = f.energy
+    big = w >= 0.01
+    l = (x["lvl"][None] + x["vb"]) / DB
+    log(f"   key {f.k}: levels, signed change from the table, energy-weighted over the partials, by velocity (dB): " + " ".join(f"v{v}:{a:+.2f}" for v, a in zip(N.FIT_V, l @ w)) +
+        f"; the {int(big.sum())} partials with 1 %+ of the energy: mean {l[:, big].mean():+.2f}, sd {l[:, big].std():.2f}, largest |.| {np.abs(l[:, big]).max():.2f}; the other {int((~big).sum())}: mean {l[:, ~big].mean() if (~big).any() else 0:+.2f}, "
+        f"10-90 % {np.quantile(l[:, ~big], 0.1) if (~big).any() else 0:+.2f}..{np.quantile(l[:, ~big], 0.9) if (~big).any() else 0:+.2f}")
+    d = 100 * (np.exp(x["dec"]) - 1)
+    log(f"      decay rates, signed change (%): 1 %+ partials mean {d[big].mean():+.1f}, sd {d[big].std():.1f} (first four {' '.join(f'{v:+.1f}' for v in d[:4])}); the others mean {d[~big].mean() if (~big).any() else 0:+.1f}")
+    if f.after:
+        d = 100 * (np.exp(x["dmp"]) - 1)
+        log(f"      the damper's law, signed change of its size (%): 1 %+ partials mean {d[big].mean():+.1f}, sd {d[big].std():.1f}; the others mean {d[~big].mean() if (~big).any() else 0:+.1f}, sd {d[~big].std() if (~big).any() else 0:.1f}")
+    a = x["att"] * 2 / DB
+    log("      start bands (dB; 125 .. 8k): " + "; ".join(f"v{N.FIT_V[i]} " + " ".join(f"{v:+.1f}" for v in a[i]) for i in (0, 2, 5, 8, 9)))
+    log("      offsets (ms): " + " ".join(f"v{v}:{f.delta[i] / SR * 1e3:+.2f}" for v, i in zip(N.FIT_V, FI)) + (f"; noise level {f.floor + float(f.x['noise']) / DB:.2f} dBFS" if f.free_noise else ""))
+
+
+def cmd_fit(a):
+    dev = N.dev_()
+    out = N.RUNS + a.run + "/"
+    os.makedirs(out, exist_ok=True)
+    log = C.logger(out + "log.txt")
+    keys = [int(k) for k in a.keys.split(",")] if a.keys else list(N.KEYS12)
+    log(f"== {a.run} ({now()}): keys {keys}, the model with the repeatable part, noise at {a.floor:g} dBFS; from {'wrong numbers (levels +-3 dB, decays 10 %, the start -6 dB)' if a.wrong else 'the table (all changes 0)'}"
+        f"; the priors times {a.pw:g}{'; the noise level free' if a.free_noise else ''}{f'; the audio: {a.on_draws} draws of the model itself' if a.on_draws else ''}; {a.note} ==")
+    if a.expect:
+        log(f"   expectation (written before the run): {a.expect}")
+    g = Grid(dev)
+    sm.set_scaffold(a.scaffold or None)
+    log(f"   scaffold: {a.scaffold or 'the old bank and its table'}")
+    for k in keys:
+        t0 = time.perf_counter()
+        f = KeyFit(g, k, a.floor, log, a.on_draws)
+        f.free_noise, f.pw = a.free_noise, a.pw
+        if a.after:
+            f.after, f.w = True, g.w_upto
+        rel = release_bins(f) if f.kd.damper is not None else (0, 0)
+        R0, n = f.bins()
+        l00 = f.evaluate(f.x, False)[0]
+        if a.wrong:
+            f.plant()
+        if a.free_noise:
+            f.x["noise"] += 3 * DB
+        sof = soft_bins(f) if f.kd.softn is not None else (0, 0)
+        hist = f.fit(tmax=a.tmax) if not a.no_fit else [l00]
+        R1, _ = f.bins()
+        if not a.no_fit:
+            describe(f, log)
+        rel1 = release_bins(f) if f.kd.damper is not None else (0, 0)
+        sof1 = soft_bins(f) if f.kd.softn is not None else (0, 0)
+        np.savez(out + f"key{k}.npz", U0=sof[0], U1=sof1[0], Un0=sof[1], Un=sof1[1], L0=rel[0], L1=rel1[0], Ln=rel1[1], Ln0=rel[1], R0=R0, R1=R1, n=n, hist=hist, loss_table=l00, loss=f.evaluate(f.x, False)[0], delta=f.delta, energy=f.energy, **{q: v.detach().cpu().numpy() for q, v in f.x.items()})
+        log(f"      ({time.perf_counter() - t0:.0f} s in all)")
+        del f
+        torch.cuda.empty_cache()
+
+
+# the marks (the reviewer's go of 2026-12-09): (median, 90 %) of |dB| per region, fitted velocities | 50 and 90; at -74 dBFS made
+# as those at -54 from the takes against each other there (m0_takes/log.txt, marks): about 0.1 and 0.3 over take 2 against takes
+# 0-1; for 50 and 90 the cost of reading a velocity off its neighbours added in squares
+MARKS74 = [((0.6, 1.9), (0.7, 2.2)), ((0.4, 1.2), (0.6, 2.3)), ((0.4, 1.3), (0.5, 1.5)), ((0.4, 2.1), (0.5, 2.4)), ((0.6, 2.6), (0.7, 3.0))]
+MARKS54 = [((0.8, 2.0), (0.9, 2.3)), ((0.4, 1.2), (0.6, 1.6)), ((0.4, 1.3), (0.5, 1.4)), ((0.3, 1.5), (0.4, 1.8)), ((0.6, 1.8), (0.7, 2.1))]
+VG = {"v10": [0], "v20-30": [1, 2], "v40-60": [3, 5], "v70-80": [6, 7], "v100-127": [9, 10, 11]}
+
+
+def dB(x):
+    return 10 * np.log10(np.maximum(x, 1e-30))
+
+
+def take_limits(floor):
+    """Per key: the bins behind its own limits: the signed mean over velocities and looks of take 2 over takes 0-1 (milestone 0)."""
+    import spec_n0 as Z
+    fi = list(Z.FLOORS).index(floor)
+    out = {}
+    for name in ("bins.npz", "bins88.npz"):
+        if not os.path.exists(Z.OUT + name):
+            continue
+        z = Z.shaped(name)
+        for ki, k in enumerate(z["keys"].tolist() if "keys" in z else N.KEYS12):
+            n = z["n"][ki][FI, fi]
+            R = z["R"][ki][FI, fi]
+            d = dB(R[:, 2] / np.maximum(n, 1)) - dB(R[:, :2].mean(1) / np.maximum(n, 1))            # [v, look, reg, oct, cls]
+            out[k] = (d, n)
+    return out
+
+
+def cmd_report(a):
+    out = N.RUNS + a.run + "/"
+    log = C.logger(out + "log.txt")
+    ks = sorted(int(f[3:-4]) for f in os.listdir(out) if f.startswith("key") and f.endswith(".npz"))
+    if a.keys:
+        ks = [int(k) for k in a.keys.split(",")]
+    Z = {k: np.load(out + f"key{k}.npz") for k in ks}
+    n = np.stack([Z[k]["n"] for k in ks])                                            # [k, v, look, reg, oct, cls]
+    hv = [i for i in range(NV) if i not in FI]
+    tl = take_limits(a.floor)
+    MARKS = {-54.0: MARKS54, -74.0: MARKS74}.get(a.floor, MARKS74)
+    log(f"== report of {a.run} ({now()}): {len(ks)} keys {ks}; the held-out take 2 over the expected level, dB, noise {a.floor:g} dBFS; before = the table's numbers, after = the fitted; bins as in milestone 0 ==")
+    for tag, q in (("before", "R0"), ("after", "R1")):
+        R = np.stack([Z[k][q] for k in ks])                                          # [k, take, v, look, reg, oct, cls]
+        D = dB(R[:, 2] / np.maximum(n, 1))
+        T = dB(R[:, :2].mean(1) / np.maximum(n, 1))
+        ok = n >= 20
+        log(f"   {tag}:")
+        for g, rn in enumerate(N.REGIONS):
+            row = []
+            for vs, mk, nm in ((FI, MARKS[g][0], "fitted velocities"), (hv, MARKS[g][1], "v50, v90")):
+                d = D[:, vs][:, :, :, g, :, 0][ok[:, vs][:, :, :, g, :, 0]]
+                md, q9 = np.median(np.abs(d)), np.quantile(np.abs(d), 0.9)
+                row.append(f"{nm} n {len(d)}: median {np.median(d):+.2f}, |.| {md:.2f} (mark {mk[0]}), 90 % {q9:.2f} (mark {mk[1]}) {'pass' if md <= mk[0] and q9 <= mk[1] else 'FAIL'}")
+            f = T[:, FI][:, :, :, g, :, 0][ok[:, FI][:, :, :, g, :, 0]]
+            log(f"      {rn:12s} " + ";  ".join(row) + f";  the fitted takes themselves |.| {np.median(np.abs(f)):.2f}")
+        if all("L0" in Z[k] and Z[k]["L0"].ndim for k in ks):
+            L, Ln = (np.stack([Z[k][w] for k in ks]) for w in (("L0", "Ln0") if tag == "before" else ("L1", "Ln")))
+            e = dB(L / np.maximum(Ln, 1))                                             # [k, strike, look, window, oct]
+            for nm, si in (("v40", [0, 1, 2]), ("v90 (held out)", [3, 4, 5])):
+                r_ = []
+                for w, wn in enumerate(RNAMES):
+                    d = e[:, si][:, :, :, w][Ln[:, si][:, :, :, w] >= 20]
+                    r_.append(f"{wn} n {len(d)}: {np.median(d):+.2f}, |.| {np.median(np.abs(d)):.2f}, 90 % {np.quantile(np.abs(d), 0.9):.2f}" if len(d) else f"{wn} n 0")
+                log(f"      releases after 0.1, 0.3, 1 s, {nm}: " + ";  ".join(r_))
+        if all("U0" in Z[k] and Z[k]["U0"].ndim for k in ks):
+            L, Ln = (np.stack([Z[k][w] for k in ks]) for w in (("U0", "Un0") if tag == "before" else ("U1", "Un")))
+            e, en = dB(L / np.maximum(Ln, 1)), Ln >= 20
+            for nm, d_ in (("take 0", e[:, [0, 2, 4]]), ("take 1", e[:, [1, 3, 5]]), ("take 1 against take 0", e[:, [1, 3, 5]] - e[:, [0, 2, 4]])):
+                r_ = []
+                for w, wn in enumerate(("before", "0-40 ms", "40-600 ms", "0.6-4 s", "after key-up")):
+                    d = d_[:, :, :, w][(en[:, [1, 3, 5]] & en[:, [0, 2, 4]])[:, :, :, w]]
+                    r_.append(f"{wn} n {len(d)}: {np.median(d):+.2f}, |.| {np.median(np.abs(d)):.2f}, 90 % {np.quantile(np.abs(d), 0.9):.2f}" if len(d) else f"{wn} n 0")
+                log(f"      soft pedal, {nm}: " + ";  ".join(r_))
+        row = []
+        for nm, ix in VG.items():
+            row.append(nm + " " + "/".join(f"{np.median(D[:, ix][:, :, :, g, :, 0][ok[:, ix][:, :, :, g, :, 0]]):+.2f}" for g in range(4)))
+        for nm, kk in (("keys <50", [i for i, k in enumerate(ks) if k < 50]), ("50-80", [i for i, k in enumerate(ks) if 50 <= k <= 80]), (">80", [i for i, k in enumerate(ks) if k > 80])):
+            if kk:
+                row.append(nm + " " + "/".join(f"{np.median(D[kk][:, FI][:, :, :, g, :, 0][ok[kk][:, FI][:, :, :, g, :, 0]]):+.2f}" for g in range(4)))
+        log("      signed medians (mark 0.2; before / 0-40 / 40-600 / 0.6-6 s): " + ";  ".join(row))
+        bad, exc, tot = [], [], 0
+        for i, k in enumerate(ks):
+            for g in range(4):
+                for o in range(8):
+                    for c in range(2):
+                        m = ok[i][FI][:, :, g, o, c]
+                        if m.sum() < 5:
+                            continue
+                        tot += 1
+                        s = D[i][FI][:, :, g, o, c][m].mean()
+                        lim = 0.5
+                        if k in tl:
+                            td, tn = tl[k]
+                            mm = tn[:, :, g, o, c] >= 20
+                            tt = abs(td[:, :, g, o, c][mm].mean()) if mm.any() else 0.0
+                            if tt > 0.4:
+                                lim = 1.5 * tt
+                                exc.append(f"k{k} {rn_(g)} {sl.OCT_NAMES[o]}{'' if c == 0 else ' (floor only)'} {lim:.2f}")
+                        if abs(s) > lim:
+                            bad.append((abs(s), f"k{k} {rn_(g)} {sl.OCT_NAMES[o]}{'' if c == 0 else ' (floor only)'} {s:+.2f}"))
+        bad.sort(reverse=True)
+        log(f"      per key and octave (held regions): {len(bad)} of {tot} beyond their limit: " + "; ".join(b[1] for b in bad[:40]))
+        if tag == "after":
+            log(f"      limits wider than 0.5 dB (the takes' own figure over 0.4): " + ("; ".join(exc) or "none"))
+
+
+def rn_(g):
+    return N.REGIONS[g]
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("cmd")
+    ap.add_argument("run")
+    ap.add_argument("--keys", default="")
+    ap.add_argument("--wrong", action="store_true")
+    ap.add_argument("--free_noise", action="store_true")
+    ap.add_argument("--on_draws", type=int, default=0, help="fit this many draws of the model itself in place of the takes")
+    ap.add_argument("--after", action="store_true", help="the cells after the key-up fitted too, with a number per partial on the damper's law")
+    ap.add_argument("--no_fit", action="store_true")
+    ap.add_argument("--floor", type=float, default=-54.0)
+    ap.add_argument("--tmax", type=float, default=420.0)
+    ap.add_argument("--pw", type=float, default=300.0)
+    ap.add_argument("--scaffold", default="runs/spec_notes/scaffold74e")
+    ap.add_argument("--note", default="")
+    ap.add_argument("--expect", default="")
+    a = ap.parse_args()
+    {"fit": cmd_fit, "report": cmd_report}[a.cmd](a)
