@@ -31,6 +31,7 @@ FI = [N.VELS.index(v) for v in N.FIT_V]
 SEG = N.T
 now = lambda: time.strftime("%Y-%m-%d %H:%M")
 F64 = torch.float64
+SHAPE_SD = 0.5                         # the prior of a partial's shape number: one sd moves a mode ten times slower than another by 10 dB against it (a decision)
 TUNE_SD = 20.0                         # cents: the prior of a partial's tuning against the scaffold's (a decision)
 STOP, ROUND = 4e-6, 10.0                # the fit's stop: a share of the loss over six evaluations, and over a round in its multiples (runs/spec_notes/s1_stop, s2_stop)
 
@@ -102,12 +103,16 @@ class KeyFit:
         self.ncl = len(kd.clusters)
         self.delta = np.zeros(NV, np.int64)
         z = lambda *n: torch.zeros(*n, dtype=F64, device=dev)
-        self.x = dict(lvl=z(self.ncl), vb=z(len(FI), self.ncl), dec=z(self.ncl), att=z(len(FI), sm.NB), noise=z(1), dmp=z(self.ncl), tun=z(self.ncl))
+        self.x = dict(lvl=z(self.ncl), vb=z(len(FI), self.ncl), dec=z(self.ncl), att=z(len(FI), sm.NB), noise=z(1), dmp=z(self.ncl), tun=z(self.ncl), shp=z(self.ncl))
         self.after, self.w = False, g.w_fit
         # scales of the variables (L-BFGS works on x / unit)
-        self.unit = dict(lvl=0.5 * DB, vb=0.5 * DB, dec=0.05, att=0.5 * DB, noise=0.05, dmp=0.05, tun=1.0)
+        self.unit = dict(lvl=0.5 * DB, vb=0.5 * DB, dec=0.05, att=0.5 * DB, noise=0.05, dmp=0.05, tun=1.0, shp=0.05)
         self.free_noise, self.pw = False, 1.0
+        # another instrument's notes (scripts/spec_other.py): the priors' centres and widths, the strike times they are centred on, the short releases scored
+        self.mid, self.sd, self.d0, self.foreign = {}, dict(lvl=6 * DB, dec=0.3), np.zeros(NV, np.int64), False
         self.free_tune = False                               # the partials' tuning (cents) free: tune()
+        self.free_shape = False                              # the balance between a partial's slow and fast modes (spec_model.tilt) free
+        self.long = self.rlong = None                        # the cells read through longer windows (Longer), of the long clip and of the releases
         self.own, self.wb = 1.0, None                        # own_weight's factor (0: a take scored without itself, the runs before 2026-12-10 14:00); outside()
         self.stop, self.trace = STOP, None                   # the stop (fit); trace: a list that takes every round's end
         self.M = z(NV, len(FI))                              # velocities from the fitted ones (50 and 90: the neighbours' mean)
@@ -145,7 +150,7 @@ class KeyFit:
         x = x or self.x
         P = self.Q.copy()
         P.lvl[self.k], P.dec[self.k], P.dmp[self.k] = x["lvl"].detach(), x["dec"].detach(), x["dmp"].detach()
-        P.tun[self.k] = x["tun"].detach()
+        P.tun[self.k], P.shp[self.k] = x["tun"].detach(), x["shp"].detach()
         P.lvl_sp = (self.M @ x["vb"].detach()).reshape(-1)
         P.att_s = self.M @ x["att"].detach()
         return P
@@ -156,7 +161,7 @@ class KeyFit:
 
         def add(q, sd, diff=False):
             nonlocal v
-            t = x[q].detach()
+            t = x[q].detach() - self.mid.get(q, 0.0)
             u = (t[1:] - t[:-1]) / sd if diff else t / sd
             v += float(0.5 * (u ** 2).sum())
             if diff:
@@ -164,15 +169,15 @@ class KeyFit:
                 g[q][:-1] -= u / sd
             else:
                 g[q] += u / sd
-        add("lvl", 6 * DB); add("vb", 3 * DB); add("vb", 1 * DB, True); add("dec", 0.3); add("dmp", 0.3); add("tun", TUNE_SD)
+        add("lvl", self.sd["lvl"]); add("vb", 3 * DB); add("vb", 1 * DB, True); add("dec", self.sd["dec"]); add("dmp", 0.3); add("tun", TUNE_SD); add("shp", SHAPE_SD)
         add("att", 6 * DB / 2); add("att", 2 * DB / 2, True)
-        v += float(0.5 * np.sum((self.delta[FI] / (0.001 * SR)) ** 2))
+        v += float(0.5 * np.sum(((self.delta - self.d0)[FI] / (0.001 * SR)) ** 2))
         return self.pw * v, {q: self.pw * t for q, t in g.items()}
 
     def level(self, x=None, delta=None):
         with torch.no_grad():
             E = fa.expected_flat(self.c, self.params(x), self.delta if delta is None else delta)
-            return E + self.fl * torch.exp((x or self.x)["noise"]).float()
+            return (E if self.long is None else self.long(E[None])[0]) + self.fl * torch.exp((x or self.x)["noise"]).float()
 
     def crossed(self, x=None, delta=None):
         """[2, ntot] for takes 0 and 1: the expected level (with the noise) each is scored on, its own member at own_weight()."""
@@ -212,6 +217,8 @@ class KeyFit:
             np.add.at(W[:, i], c.cls[i], np.asarray(Q.weight[i]) / np.sum(Q.weight[i]))
         with torch.no_grad():
             L = fa.split_levels(c, Q, n)
+            if self.long is not None:
+                L = self.long(L)
             c.cls = {}
             E = L.sum(0)
             s, R, k = np.sum(W ** 2, 0), torch.zeros_like(E), np.zeros(NV)
@@ -263,7 +270,7 @@ class KeyFit:
             return tot, pv
         b = fa.split_backward(self.cx, self.params(x), torch.stack([Gt[1] + al * Gt[0], Gt[0] + al * Gt[1], G]), self.delta, kept)
         ls = b["lvl_sp"].reshape(NV, self.ncl)
-        out = dict(lvl=ls.sum(0), vb=self.M.T @ ls, dec=b["dec"], dmp=b["dmp"], tun=b["tun"], att=self.M.T @ b["att_s"])
+        out = dict(lvl=ls.sum(0), vb=self.M.T @ ls, dec=b["dec"], dmp=b["dmp"], tun=b["tun"], shp=b["shp"], att=self.M.T @ b["att_s"])
         out["noise"] = ((G / fac).double() * self.fl * math.exp(float(x["noise"]))).sum()[None] if self.free_noise else torch.zeros(1, dtype=F64, device=g.dev)
         for q, v in rg_.items():
             out[q] = out[q] + v
@@ -278,43 +285,55 @@ class KeyFit:
             n = len(RH)                                                      # velocity 40's alone
             Q, S2 = sm.repeat(sm.Params([self.k], self.g.dev), sm.Strikes(st.key[:n], st.vel[:n], st.on[:n], st.end[:n]))
             w = S.wk * torch.as_tensor(ok & (seg < len(RH)), device=self.g.dev)
-            self.rc = (fa.Clip(S.E, Q, S2), Q, S.levels(y[None])[0], S.floor(self.floor), w, self.M[[N.VELS.index(RV[0])] * n])
+            if self.foreign:                                                 # from the key-up on, without the cells that follow the pitch's period
+                w = w * torch.as_tensor((rg >= 1) & ~short_cells(S, self.k), device=self.g.dev)
+            A = S.levels(y[None])
+            if self.long is not None:                                        # the short cells too, through longer windows
+                self.rlong = Longer(S, self.k, rg >= 1)
+                w, A = self.rlong.weights(S.wk * torch.as_tensor(ok & (seg < len(RH)) & (rg >= 1), device=self.g.dev)), self.rlong(A)
+            self.rc = (fa.Clip(S.E, Q, S2), Q, A[0], S.floor(self.floor), w, self.M[[N.VELS.index(RV[0])] * n])
         c, Q, A, fl, w, M = self.rc
         P = Q.copy()
         P.lvl[self.k], P.dec[self.k], P.dmp[self.k] = x["lvl"].detach(), x["dec"].detach(), x["dmp"].detach()
-        P.tun[self.k] = x["tun"].detach()
+        P.tun[self.k], P.shp[self.k] = x["tun"].detach(), x["shp"].detach()
         P.lvl_sp, P.att_s = (M @ x["vb"].detach()).reshape(-1), M @ x["att"].detach()
-        kept = [] if grad else None
+        kept, dl = [] if grad else None, np.full(len(M), self.delta[N.VELS.index(RV[0])] if self.foreign else 0)
         with torch.no_grad():                                                # no partial has a random part: the members' levels are all there is
-            E = torch.where(w > 0, fa.split_levels(c, P, 1, keep=kept)[0] + fl * torch.exp(x["noise"]).float(), torch.ones_like(fl))
+            E = fa.split_levels(c, P, 1, dl, kept)
+            E = torch.where(w > 0, (E if self.rlong is None else self.rlong(E))[0] + fl * torch.exp(x["noise"]).float(), torch.ones_like(fl))
             r = torch.where(w > 0, A / E, torch.ones_like(fl))
             l = (w.double() * (r.double() - torch.log(r.double()) - 1)).sum()
             if not grad:
                 return float(l), {}
             G = w * (1 - r) / E
-        b = fa.split_backward(c, P, G[None], kept=kept)
+        b = fa.split_backward(c, P, G[None] if self.rlong is None else self.rlong.adjoint(G[None]), dl, kept)
         ls = b["lvl_sp"].reshape(len(M), self.ncl)
-        return float(l), dict(lvl=ls.sum(0), vb=M.T @ ls, dec=b["dec"], dmp=b["dmp"], tun=b["tun"], att=M.T @ b["att_s"])
+        return float(l), dict(lvl=ls.sum(0), vb=M.T @ ls, dec=b["dec"], dmp=b["dmp"], tun=b["tun"], shp=b["shp"], att=M.T @ b["att_s"])
 
     def _evaluate_draws(self, x, grad):
         """As evaluate for notes that are no members (draws of the model itself, outside()): every note scored on the whole model."""
         w = self.w if self.wb is None else self.w * self.wb
         kept = [] if grad else None
         with torch.no_grad():
-            E = fa.split_levels(self.c, self.params(x), 1, self.delta, kept)[0] + self.fl * torch.exp(x["noise"]).float()
+            E = fa.split_levels(self.c, self.params(x), 1, self.delta, kept)[0]
+            E = (E if self.long is None else self.long(E[None])[0]) + self.fl * torch.exp(x["noise"]).float()
             E = torch.where(w > 0, E, torch.ones_like(E))
             tot, G = 0.0, torch.zeros_like(E)
             for t in range(self.nd):
                 r = torch.where(w > 0, self.A[t] / E, torch.ones_like(E))
                 tot += float((w.double() * (r.double() - torch.log(r.double()) - 1)).sum())
                 G += w * (1 - r) / E
+        rl, rg_ = self._releases(x, grad) if self.foreign and self.after and self.kd.damper is not None else (0.0, {})
+        tot += rl
         self.neval += 1
         pv, pg = self.prior(x)
         if not grad:
             return tot, pv
-        b = fa.split_backward(self.c, self.params(x), G[None], self.delta, kept)
+        b = fa.split_backward(self.c, self.params(x), G[None] if self.long is None else self.long.adjoint(G[None]), self.delta, kept)
         ls = b["lvl_sp"].reshape(NV, self.ncl)
-        out = dict(lvl=ls.sum(0), vb=self.M.T @ ls, dec=b["dec"], dmp=b["dmp"], tun=b["tun"], att=self.M.T @ b["att_s"], noise=torch.zeros(1, dtype=F64, device=self.g.dev))
+        out = dict(lvl=ls.sum(0), vb=self.M.T @ ls, dec=b["dec"], dmp=b["dmp"], tun=b["tun"], shp=b["shp"], att=self.M.T @ b["att_s"], noise=torch.zeros(1, dtype=F64, device=self.g.dev))
+        for q, v in rg_.items():
+            out[q] = out[q] + v
         return tot + pv, {q: out[q] + pg[q] for q in out}
 
     def seg_loss(self, delta):
@@ -332,7 +351,7 @@ class KeyFit:
     def search(self, steps):
         """Every velocity's offset moved by the best of steps (samples), all velocities at once."""
         sd = 0.001 * SR
-        L = np.stack([self.seg_loss(self.delta + s) + self.pw * 0.5 * ((self.delta + s) / sd) ** 2 for s in steps])
+        L = np.stack([self.seg_loss(self.delta + s) + self.pw * 0.5 * ((self.delta - self.d0 + s) / sd) ** 2 for s in steps])
         d = np.array(steps)[L.argmin(0)]
         d[[i for i in range(NV) if i not in FI]] = 0
         self.delta = self.delta + d
@@ -342,7 +361,7 @@ class KeyFit:
         return d
 
     def lbfgs(self, iters):
-        names = [q for q in self.x if (q != "noise" or self.free_noise) and (q != "dmp" or self.after) and (q != "tun" or self.free_tune)]
+        names = [q for q in self.x if (q != "noise" or self.free_noise) and (q != "dmp" or self.after) and (q != "tun" or self.free_tune) and (q != "shp" or self.free_shape)]
         X = [(self.x[q] / self.unit[q]).detach().clone().requires_grad_(True) for q in names]
         opt = torch.optim.LBFGS(X, lr=1.0, max_iter=iters, history_size=30, line_search_fn="strong_wolfe", tolerance_grad=1e-9, tolerance_change=1e-9, max_eval=int(iters * 1.5))
         hist, best, W = [], [None], 6
@@ -440,6 +459,57 @@ RNAMES = ("held", "0-60 ms", "60-200", "200-600", "0.6-1.9 s")
 _RG = []
 
 
+def short_cells(S, k):
+    """[ntot] the cells whose window is shorter than two periods of the key's pitch: they follow the waveform's period (runs/spec_notes/s2_tune, s2_freq)."""
+    win = np.concatenate([np.repeat(l.win[g["ix"]], S.E.n // g["hop"]) for l in S.looks for g in l.groups])
+    return win < 2 / (440.0 * 2 ** ((k - 69) / 12))
+
+
+class Longer:
+    """The cells of short_cells read through longer windows: their level (an energy under a short bell in time) averaged over neighbouring cells of the same
+    filter under a bell that brings the whole to the length of a filter whose window is `periods` periods of the pitch. Audio and model go through the same
+    average, so the model's expected level stays an expected level; a ripple at the pitch falls to under a thousandth. Only where `late` holds: the start keeps its
+    short windows. weights(): a cell counts for the share of a window it holds, so each counts less as its window grows."""
+
+    def __init__(self, S, k, late, periods=2.0):
+        dev, f1 = S.dev, 440.0 * 2 ** ((k - 69) / 12)
+        self.take = torch.as_tensor(short_cells(S, k) & late, device=dev)
+        self.share = torch.ones(len(late), device=dev)
+        self.win2, self.rows, a = periods / f1, [], 0
+        ok = np.ones(len(late), bool)
+        for l in S.looks:
+            for g in l.groups:
+                nc = S.E.n // g["hop"]
+                for j, i in enumerate(g["ix"]):
+                    w = l.win[i]
+                    if w < 2 / f1:
+                        sd = sl.ENV_SD_PER_WIN * math.sqrt(self.win2 ** 2 - w ** 2) * SR / g["hop"]          # cells
+                        m = int(math.ceil(4 * sd))
+                        q = np.exp(-0.5 * (np.arange(-m, m + 1) / max(sd, 1e-6)) ** 2)
+                        s = slice(a + j * nc, a + (j + 1) * nc)
+                        self.rows.append((s, m, torch.as_tensor(q / q.sum(), dtype=torch.float32, device=dev)))
+                        self.share[s] = w / self.win2
+                        ok[s] = (S.t[s] - self.win2 >= 0.020) & (S.t[s] + self.win2 <= S.T / SR - 0.020)
+                a += nc * len(g["ix"])
+        self.ok = torch.as_tensor(ok, device=dev)
+
+    def _mean(self, L):
+        out = torch.zeros_like(L)
+        for s, m, q in self.rows:
+            out[:, s] = torch.nn.functional.conv1d(L[:, None, s], q[None, None], padding=m)[:, 0]
+        return out
+
+    def __call__(self, L):
+        """[.., ntot] levels -> the same with the cells of `take` averaged."""
+        return torch.where(self.take, self._mean(L), L)
+
+    def adjoint(self, G):
+        return torch.where(self.take, torch.zeros_like(G), G) + self._mean(torch.where(self.take, G, torch.zeros_like(G)))
+
+    def weights(self, w):
+        return torch.where(self.take, w * self.share * self.ok, w)
+
+
 def release_grid(dev):
     """(setup, strike, window, cells read) of the release set's six strikes one after another."""
     if not _RG:
@@ -469,7 +539,7 @@ def release_bins(f):
     y, st = release_takes(k, f.floor)
     Q, S2 = sm.repeat(sm.Params([k], dev), st)
     x = f.x
-    Q.lvl[k], Q.dec[k], Q.dmp[k], Q.tun[k] = x["lvl"].detach(), x["dec"].detach(), x["dmp"].detach(), x["tun"].detach()
+    Q.lvl[k], Q.dec[k], Q.dmp[k], Q.tun[k], Q.shp[k] = (x[q].detach() for q in ("lvl", "dec", "dmp", "tun", "shp"))
     vi = [N.VELS.index(v) for v in RV for _ in RH]
     Q.lvl_sp, Q.att_s = (f.M[vi] @ x["vb"].detach()).reshape(-1), f.M[vi] @ x["att"].detach()
     with torch.no_grad():
@@ -510,7 +580,7 @@ def soft_bins(f):
     st = sm.Strikes([k] * 6, [v for v in SV for _ in (0, 1)], [i * SSEG + N.PRE for i in range(6)], [4 * SR] * 6, [1.0] * 6)
     Q, S2 = sm.repeat(sm.Params([k], dev), st)
     x = f.x
-    Q.lvl[k], Q.dec[k], Q.dmp[k], Q.tun[k] = x["lvl"].detach(), x["dec"].detach(), x["dmp"].detach(), x["tun"].detach()
+    Q.lvl[k], Q.dec[k], Q.dmp[k], Q.tun[k], Q.shp[k] = (x[q].detach() for q in ("lvl", "dec", "dmp", "tun", "shp"))
     vi = [N.VELS.index(v) for v in SV for _ in (0, 1)]
     Q.lvl_sp, Q.att_s = (f.M[vi] @ x["vb"].detach()).reshape(-1), f.M[vi] @ x["att"].detach()
     with torch.no_grad():

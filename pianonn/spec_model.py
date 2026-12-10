@@ -629,6 +629,7 @@ class Params:
         self.att = {k: torch.zeros(NB, dtype=F64, device=dev) for k in keys}
         self.dmp = {k: torch.zeros(len(key_data(k).clusters), dtype=F64, device=dev) for k in keys}      # log factor on the damper's law (Damper), per partial
         self.tun = {k: torch.zeros(len(key_data(k).clusters), dtype=F64, device=dev) for k in keys}      # cents per partial (the fast version's repeatable part only)
+        self.shp = {k: torch.zeros(len(key_data(k).clusters), dtype=F64, device=dev) for k in keys}      # the balance between a partial's slow and fast modes (tilt)
         self.cents = cents
         self.start_delay = {}
         self.start_shift = {}         # strike index -> samples: the start against the modes' onset (Repeat)
@@ -651,6 +652,7 @@ class Params:
         p.att = {k: v.detach().clone() for k, v in self.att.items()}
         p.dmp = {k: v.detach().clone() for k, v in self.dmp.items()}
         p.tun = {k: v.detach().clone() for k, v in self.tun.items()}
+        p.shp = {k: v.detach().clone() for k, v in self.shp.items()}
         p.start_delay = dict(self.start_delay)
         p.start_shift = dict(self.start_shift)
         p.start_m, p.weight = dict(self.start_m), dict(self.weight)
@@ -1002,6 +1004,31 @@ def _add_off(y, kd, S, i, on, T):
             y[lo:hi] += w[lo - a:hi - a]
 
 
+def _tuned(kd, P):
+    """[K] every mode's frequency by its partial's tuning (Params.tun, cents)."""
+    return 2.0 ** (P.tun[kd.k].detach().cpu().numpy()[[kd.clusters.index(c) for c in kd.cl]] / 1200) if kd.k in P.tun else 1.0
+
+
+def tilt(kd):
+    """[K] what one unit of a partial's shape number (Params.shp) adds to the log amplitude of each of its modes: the log of the partial's middle rate over the
+    mode's own, so that a mode's amplitude goes as its rate to the power -shp: above 0 the slow modes gain on the fast ones. The middle rate: the geometric mean,
+    weighted by the modes' energies in the first second, so that the partial's level stays about where it was."""
+    if not hasattr(kd, "_tilt"):
+        r = np.maximum(kd.rate, 0.02)
+        e = np.mean(np.abs(kd.rep.mem) ** 2, (0, 1)) * (1 - np.exp(-2 * r)) / (2 * r) + 1e-30
+        kd._tilt = np.zeros(len(r))
+        for c in kd.clusters:
+            m = kd.cl == c
+            kd._tilt[m] = np.average(np.log(r[m]), weights=e[m]) - np.log(r[m])
+    return kd._tilt
+
+
+def _shaped(kd, P):
+    """[K] every mode's gain by its partial's shape number."""
+    s = P.shp[kd.k].detach().cpu().numpy() if kd.k in P.shp else np.zeros(1)
+    return np.exp(s[[kd.clusters.index(c) for c in kd.cl]] * tilt(kd)) if np.any(s) else 1.0
+
+
 def one_member(rng, wt, *parts):
     """One strike drawn from its members: one of them, whole, with the chance of its weight, so that the mean power over the draws is the expected
     level. (Until 2026-12-10 the members' weighted mean plus normal weights on their deviations: the same mean power, but members of different
@@ -1033,10 +1060,10 @@ def render_draw(P, S, T, rng, sigma2=0.0, path=None, dev=None):
             mu, W_m = one_member(rng, wt, mu, P.start_m[i])
         if mu is not None:
             lv = np.exp(0.5 * lvl[[kd.clusters.index(c) for c in kd.cl]])
-            a = a + np.asarray(mu) * lv
+            a = a + np.asarray(mu) * lv * _shaped(kd, P)
         on = int(S.on[i])
         rate = kd.rate * np.exp(dec[[kd.clusters.index(c) for c in kd.cl]])
-        lam = (-rate + 2j * np.pi * kd.f * pitch) / SR
+        lam = (-rate + 2j * np.pi * kd.f * pitch * _tuned(kd, P)) / SR
         er = int(min(S.end[i], 1 << 30))
         cut = kd.life(float(rate.min()), er)
         n = int(min(T - on, cut))
@@ -1094,10 +1121,10 @@ def render_gpu(P, S, T, rng, sigma2=0.0, dev=None):
             wt = P.weight[i]
             mu, W_m = one_member(rng, wt, mu, P.start_m[i])
         if mu is not None:
-            a = a + np.asarray(mu) * np.exp(0.5 * lvl[[kd.clusters.index(c) for c in kd.cl]])
+            a = a + np.asarray(mu) * np.exp(0.5 * lvl[[kd.clusters.index(c) for c in kd.cl]]) * _shaped(kd, P)
         on = int(S.on[i])
         rate = kd.rate * np.exp(dec[[kd.clusters.index(c) for c in kd.cl]])
-        lam = torch.as_tensor((-rate + 2j * np.pi * kd.f * pitch) / SR, dtype=C128, device=dev)
+        lam = torch.as_tensor((-rate + 2j * np.pi * kd.f * pitch * _tuned(kd, P)) / SR, dtype=C128, device=dev)
         er = int(min(S.end[i], 1 << 30))
         cut = kd.life(float(rate.min()), er)
         s0 = max(on, 0)
