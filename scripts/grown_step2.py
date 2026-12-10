@@ -26,7 +26,7 @@ from pianonn import grown, grown_fit as gf
 from pianonn.music_analysis import key_partials
 
 SR = grown.SR
-ROOT = "data/pianoteq/steinway_d_dry"
+ROOT = os.environ.get("PIANONN_TAKES", "data/pianoteq/steinway_d_dry")          # another instrument's takes: its folder
 HELD = (50, 90)
 
 

@@ -29,7 +29,7 @@ import grown_step2 as s2
 
 SR = grown.SR
 MUSIC = "data/pianoteq/steinway_d_dry_music"
-NOTES = "data/pianoteq/steinway_d_dry"
+NOTES = os.environ.get("PIANONN_TAKES", "data/pianoteq/steinway_d_dry")
 
 
 def excerpts(which, root=MUSIC, bench="data/pianoteq/bench/bench.pkl"):
@@ -81,7 +81,7 @@ def cmd_bank(a):
         fh.write(s + "\n")
         fh.flush()
 
-    mined = json.load(open("runs/pianoteq/measure/mined.json"))
+    mined = json.load(open(os.environ.get("PIANONN_MINED", "runs/pianoteq/measure/mined.json")))
     keys = a.keys or keys_of(excerpts(a.excerpts))
     log(f"banks for {len(keys)} keys ({keys[0]}-{keys[-1]}), noise {a.noise:g} dBFS, the first {a.dur:g} s of each strike")
     for key in keys:

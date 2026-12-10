@@ -75,6 +75,8 @@ def main():
         for set_, dur in (("main", 5.95), ("soft", 3.95)):
             tr, he, _ = s2.load_key(k, -200.0, dur, sets=(set_,))
             cl = sorted(tr + he, key=lambda c: (c.vel, c.take))
+            if not cl:                                         # an instrument without this set
+                continue
             vels = np.array(sorted({c.vel for c in cl}))
             nt = len(cl) // len(vels)
             on = cl[0].on

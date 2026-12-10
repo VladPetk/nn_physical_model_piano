@@ -15,6 +15,7 @@ global time line (gated to [0, T)); a column is cut where its slowest mode is 90
 """
 
 import argparse
+import copy
 import math
 import os
 import sys
@@ -159,6 +160,8 @@ class KeyData:
         """Per partial the log of the soft takes' power over the plain takes' (the sound's over the first second, the mean over the
         takes), at the soft set's velocities, interpolated in log, held outside them."""
         z = np.load(os.path.join(self.scaffold, "table", f"key{self.k}.npz"))
+        if "soft_vels" not in z:                                        # an instrument without soft takes: no change by the pedal
+            return np.zeros(len(self.clusters))
         vs, vm = z["soft_vels"], list(z["vels"])
         E = np.exp(np.outer(np.arange(0, SR, 48), (-self.rate + 2j * np.pi * self.f) / SR))
         out = np.zeros((len(vs), len(self.clusters)))
@@ -521,6 +524,22 @@ class Repeat:
         return np.concatenate(a), np.concatenate(st), wt / wt.sum()
 
 
+    def without(self, vel):
+        """This table without the velocity vel: what a note at a velocity without takes is predicted from (the powers, the start's
+        energies and the hammer's time interpolated, the neighbours' takes as members)."""
+        if not hasattr(self, "_wo"):
+            self._wo = {}
+        if vel not in self._wo:
+            q = np.nonzero(self.vels != vel)[0]
+            self._bands(), self._late()
+            o = copy.copy(self)
+            for n in ("vels", "p", "r", "mu", "mem", "hit_", "st", "_sb", "_se"):
+                setattr(o, n, getattr(self, n)[q])
+            o._lt = [(m, M[:, q], co, u) for m, M, co, u in self._lt]
+            o._wo = {}
+            self._wo[vel] = o
+        return self._wo[vel]
+
     def _soft_members(self, vel, p, e, rho):
         """The soft takes themselves as members: [(weight, amplitudes [nt, K], starts in bands [nt, NB, L])], every partial's power and
         every band of the start brought from the value at their own velocity to p and e (the values wanted, with the pedal)."""
@@ -544,24 +563,25 @@ class Repeat:
         return out
 
 
-def repeat(P, S, leave=None):
+def repeat(P, S, leave=None, out=()):
     """The strikes and params with each strike's repeatable part set (keys switched by KeyData.use_repeat): the onsets moved
     to the modes' time, the start placed at the hammer's (the key-ups stay where they are), the mean amplitudes lowered by
     the soft pedal like the rest. leave: the index of a take (of the ones the members are made from) that does not count as a member
-    at its own velocity: for scoring that take."""
+    at its own velocity: for scoring that take. out: velocities whose own takes are left out altogether (Repeat.without)."""
     Q, on, end = P.copy(), S.on.copy(), S.end.copy()
     for i in range(len(S)):
         kd = key_data(int(S.key[i]))
         if kd.rep is None:
             continue
-        h, d = kd.rep.times(S.vel[i])
+        rep = kd.rep.without(S.vel[i]) if S.vel[i] in out else kd.rep
+        h, d = rep.times(S.vel[i])
         Q.start_shift[i] = h - d
         on[i] += d
         end[i] = max(end[i] - d, 0) if end[i] < 1 << 39 else end[i]
         depth = S.soft[i] ** P.soft_gamma.get(int(S.key[i]), 1.0) if S.soft[i] > 0 else 0.0
         sn = kd.soft_numbers(S.vel[i]) if depth > 0 and kd.rep.spread == "takes" else None
         if kd.rep.spread == "takes":
-            mu, Q.start_m[i], Q.weight[i], *own = kd.rep.members(S.vel[i], leave=leave, soft=None if sn is None else [depth * a for a in sn] + [depth])
+            mu, Q.start_m[i], Q.weight[i], *own = rep.members(S.vel[i], leave=leave, soft=None if sn is None else [depth * a for a in sn] + [depth])
             if own:
                 Q.cls[i] = own[0]
         else:
@@ -608,6 +628,7 @@ class Params:
         self.dec = {k: torch.zeros(len(key_data(k).clusters), dtype=F64, device=dev) for k in keys}
         self.att = {k: torch.zeros(NB, dtype=F64, device=dev) for k in keys}
         self.dmp = {k: torch.zeros(len(key_data(k).clusters), dtype=F64, device=dev) for k in keys}      # log factor on the damper's law (Damper), per partial
+        self.tun = {k: torch.zeros(len(key_data(k).clusters), dtype=F64, device=dev) for k in keys}      # cents per partial (the fast version's repeatable part only)
         self.cents = cents
         self.start_delay = {}
         self.start_shift = {}         # strike index -> samples: the start against the modes' onset (Repeat)
@@ -629,6 +650,7 @@ class Params:
         p.dec = {k: v.detach().clone() for k, v in self.dec.items()}
         p.att = {k: v.detach().clone() for k, v in self.att.items()}
         p.dmp = {k: v.detach().clone() for k, v in self.dmp.items()}
+        p.tun = {k: v.detach().clone() for k, v in self.tun.items()}
         p.start_delay = dict(self.start_delay)
         p.start_shift = dict(self.start_shift)
         p.start_m, p.weight = dict(self.start_m), dict(self.weight)

@@ -12,7 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from pianonn import spec_loss as sl, spec_model as sm  # noqa: E402
 
 SR = sl.SR
-TAKES = "data/pianoteq/steinway_d_dry"
+TAKES = os.environ.get("PIANONN_TAKES", "data/pianoteq/steinway_d_dry")
 FLOORS = (-90.0, -54.0)
 LOOK_NAMES = ("semi", "quarter", "eighth", "erb", "coarse")
 # the sets of looks tried (the brief: up to six; the three fine widths, and one without the coarse look)

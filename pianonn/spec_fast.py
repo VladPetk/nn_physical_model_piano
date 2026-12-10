@@ -1046,7 +1046,7 @@ def _exp_sum(W, lam, n):
     return (Z @ phi).real.reshape(len(W), -1)[:, :n]
 
 
-def _mean_waves(clip, row, n, s0, on, lvl, dec, att, dmp=None):
+def _mean_waves(clip, row, n, s0, on, lvl, dec, att, dmp=None, tun=None):
     """[m, n] the repeatable part's waveforms of one key's rows (strikes, members) (the mean amplitudes' modes and the start) on frames from s0.
     lvl [m, ncl], att [m, NB] per strike, dec [ncl] the key's (leaves when a gradient is wanted)."""
     dev = clip.dev
@@ -1054,7 +1054,7 @@ def _mean_waves(clip, row, n, s0, on, lvl, dec, att, dmp=None):
     kd = clip.bank.kd[clip.key_ix[si[0]]]
     ci = torch.as_tensor([kd.clusters.index(c) for c in kd.cl], device=dev)
     lam = torch.complex(-torch.as_tensor(kd.rate, dtype=F64, device=dev) * torch.exp(dec[ci]) / SR,
-                        torch.as_tensor(TWO_PI * kd.f * clip.pitch / SR, dtype=F64, device=dev))
+                        torch.as_tensor(TWO_PI * kd.f * clip.pitch / SR, dtype=F64, device=dev) * (1.0 if tun is None else 2.0 ** (tun[ci] / 1200)))
     mu = torch.as_tensor(np.stack([clip.mu[int(i)][q] for i, q in zip(si, mi)]), dtype=C128, device=dev) * torch.exp(0.5 * lvl[:, ci])
     Lc = int(max(min(clip.T - on[i], clip.cut[i]) for i in si))
     x = _exp_sum(mu, lam, Lc)                                                                                      # from the onset
@@ -1146,12 +1146,53 @@ def _mean_levels(clip, row, n, s0, x, sk, move=None):
     for li, l in enumerate(clip.E.looks):
         for gi, g in enumerate(l.groups):
             nf, h = len(g["ix"]), g["hop"]
-            lev = clip.E.band(X, n, li, gi) * share                                          # [m, nf, n / h]
+            z = _band_z(clip.E, X, n, li, gi)
+            lev = (z.real ** 2 + z.imag ** 2) * share                                        # [m, nf, n / h]
             cell = torch.div(s0t, h, rounding_mode="floor")[:, None] + torch.arange(lev.shape[-1], device=dev)[None]
             base = torch.as_tensor(F.base[f0:f0 + nf], device=dev)
             sk.add(st[:, None].expand(-1, nf).reshape(-1), (base[None].expand(len(si), -1) + cls).reshape(-1), int(F.nc[f0]),
                    cell[:, None].expand(-1, nf, -1).reshape(-1, cell.shape[-1]), lev.reshape(-1, lev.shape[-1]))
             f0 += nf
+
+
+def _band_z(E, X, n, li, gi):
+    """[m, nf, n / hop] the filters' complex outputs at the natural hop, as Engine.band's before its square: every k-th sample of an inverse
+    transform of length L is the transform of length L / k of the spectrum folded k times."""
+    idx, G, L, S = E._gidx(n, li, gi)
+    k = E.looks[li].groups[gi]["k"]
+    M = L // k
+    Z = X[:, idx] * G
+    if S > M:
+        Z = torch.nn.functional.pad(Z, (0, -S % M))
+        Z = Z.reshape(Z.shape[:2] + (-1, M)).sum(2)
+    return torch.fft.ifft(Z, M, dim=-1) * (M / n)
+
+
+def _band_adjoint(clip, row, n, s0, X, Ge):
+    """[m, n / 2 + 1] the derivative of the sum over the cells of Ge x level by the members' spectra X (as d = Re sum conj(.) dX)."""
+    dev, F, E = clip.dev, clip.F, clip.E
+    si = row[0]
+    share = torch.as_tensor([clip.mem_s[int(i)][q] for i, q in zip(*row)], device=dev, dtype=F32)[:, None, None]
+    s0t = torch.as_tensor(s0, device=dev)
+    cls = torch.as_tensor([clip.cls[int(i)][q] for i, q in zip(*row)], device=dev)[:, None, None] * (F.next + 1) if clip.cls else 0
+    out = torch.zeros_like(X)
+    f0 = 0
+    for li, l in enumerate(E.looks):
+        for gi, g in enumerate(l.groups):
+            nf, h = len(g["ix"]), g["hop"]
+            z = _band_z(E, X, n, li, gi)
+            cell = torch.div(s0t, h, rounding_mode="floor")[:, None, None] + torch.arange(z.shape[-1], device=dev)[None, None]
+            base = torch.as_tensor(F.base[f0:f0 + nf], device=dev)[None, :, None]
+            ok = (cell >= 0) & (cell < int(F.nc[f0]))
+            w = torch.where(ok, Ge[torch.where(ok, base + cell + cls, F.next)], 0.0) * share
+            idx, G, L, S = E._gidx(n, li, gi)
+            Y = torch.fft.fft(z * w, dim=-1)                                                  # [m, nf, M]
+            M = Y.shape[-1]
+            if S > M:
+                Y = Y.repeat(1, 1, -(-S // M))
+            out.index_add_(1, idx.reshape(-1), (Y[..., :S] * (G * (2.0 / n))).reshape(len(X), -1))
+            f0 += nf
+    return out
 
 
 def _means(clip, P, on, sk):
@@ -1162,7 +1203,7 @@ def _means(clip, P, on, sk):
 
 
 def _mean_numbers(clip, P, si):
-    """lvl [m, ncl], dec [ncl], att [m, NB], dmp [ncl] of one key's strikes si."""
+    """lvl [m, ncl], dec [ncl], att [m, NB], dmp [ncl], tun [ncl] of one key's strikes si."""
     k = int(clip.S.key[si[0]])
     ncl = len(P.lvl[k])
     l, a = P.lvl[k].detach()[None].repeat(len(si), 1), P.att[k].detach()[None].repeat(len(si), 1)
@@ -1170,7 +1211,7 @@ def _mean_numbers(clip, P, si):
         l = l + torch.stack([P.lvl_sp[clip.sp0[i]:clip.sp0[i] + ncl] for i in si]).detach()
     if P.att_s is not None:
         a = a + P.att_s[torch.as_tensor(si, device=clip.dev)].detach()
-    return l, P.dec[k].detach().clone(), a, P.dmp[k].detach().clone()
+    return l, P.dec[k].detach().clone(), a, P.dmp[k].detach().clone(), P.tun[k].detach().clone()
 
 
 class _SplitSink:
@@ -1180,35 +1221,45 @@ class _SplitSink:
     add = GridSink.add
 
 
-def split_levels(clip, P, ncls, delta=None):
-    """A clip of member strikes with classes (P.cls): [ncls, ntot] the levels per class."""
+def split_levels(clip, P, ncls, delta=None, keep=None):
+    """A clip of member strikes with classes (P.cls): [ncls, ntot] the levels per class. keep: a list that takes the waveforms
+    with their graph, for a split_backward at the same numbers and offsets (then they are not made twice)."""
     on = clip.on0 + (0 if delta is None else np.asarray(delta, np.int64))
     sk = _SplitSink(clip, ncls)
-    _means(clip, P, on, sk)
+    if keep is None:
+        _means(clip, P, on, sk)
+    else:
+        for row, n, s0 in _mean_jobs(clip, on):
+            with torch.enable_grad():
+                lv = [v.requires_grad_(True) for v in _mean_numbers(clip, P, row[0])]
+                x = _mean_waves(clip, row, n, s0, on, *lv)
+            with torch.no_grad():
+                _mean_levels(clip, row, n, s0, x.detach(), sk)
+            keep.append((row, n, s0, lv, x))
     return sk.acc.reshape(ncls, -1)[:, :clip.F.ntot]
 
 
-def split_backward(clip, P, G, delta=None):
-    """means_backward for G [ncls, ntot], a gradient per class."""
+def split_backward(clip, P, G, delta=None, kept=None):
+    """means_backward for G [ncls, ntot], a gradient per class. kept: what split_levels kept at these numbers."""
     on = clip.on0 + (0 if delta is None else np.asarray(delta, np.int64))
     pad = torch.zeros(G.shape[0], clip.F.next + 1 - clip.F.ntot, device=clip.dev)
-    return means_backward(clip, P, on, torch.cat([G.to(F32), pad], 1).reshape(-1))
+    return means_backward(clip, P, on, torch.cat([G.to(F32), pad], 1).reshape(-1), kept)
 
 
-def means_backward(clip, P, on, Ge):
-    """d (sum of G x the repeatable part's level) / d its numbers: lvl_sp [nsp], dec [np], att_s [ns, NB], dmp [np], on [ns]."""
+def means_backward_ref(clip, P, on, Ge):
+    """means_backward through autograd all the way (the definition; two to three times slower)."""
     B, dev = clip.bank, clip.dev
     z = lambda *n: torch.zeros(*n, dtype=F64, device=dev)
-    g = dict(lvl_sp=z(len(clip.sp_s)), dec=z(B.n), att_s=z(clip.ns, sm.NB), on=z(clip.ns), dmp=z(B.n))
+    g = dict(lvl_sp=z(len(clip.sp_s)), dec=z(B.n), att_s=z(clip.ns, sm.NB), on=z(clip.ns), dmp=z(B.n), tun=z(B.n))
     for si, n, s0 in _mean_jobs(clip, on):
         row, si = si, si[0]
         a = int(clip.key_ix[si[0]])
         q = slice(int(B.p0[a]), int(B.p0[a + 1]))
         with torch.enable_grad():
             lv = [v.requires_grad_(True) for v in (*_mean_numbers(clip, P, si), z(len(si)))]
-            x = _mean_waves(clip, row, n, s0, on, *lv[:4])
+            x = _mean_waves(clip, row, n, s0, on, *lv[:5])
             sk = spec_cuda._Surrogate(clip, Ge)
-            _mean_levels(clip, row, n, s0, x, sk, lv[4])
+            _mean_levels(clip, row, n, s0, x, sk, lv[5])
             d = torch.autograd.grad(sk.tot, lv, allow_unused=True)
         d = [v if v is not None else torch.zeros_like(u) for v, u in zip(d, lv)]
         for j, i in enumerate(si):
@@ -1217,7 +1268,52 @@ def means_backward(clip, P, on, Ge):
         g["dec"][q] += d[1]
         g["att_s"].index_add_(0, st, d[2])
         g["dmp"][q] += d[3]
-        g["on"].index_add_(0, st, d[4])
+        g["tun"][q] += d[4]
+        g["on"].index_add_(0, st, d[5])
+    return g
+
+
+def means_backward(clip, P, on, Ge, kept=None):
+    """d (sum of G x the repeatable part's level) / d its numbers: lvl_sp [nsp], dec [np], att_s [ns, NB], dmp [np], tun [np], on [ns]. The filters by their
+    adjoint (_band_adjoint), the waveforms by autograd."""
+    B, dev = clip.bank, clip.dev
+    z = lambda *n: torch.zeros(*n, dtype=F64, device=dev)
+    g = dict(lvl_sp=z(len(clip.sp_s)), dec=z(B.n), att_s=z(clip.ns, sm.NB), on=z(clip.ns), dmp=z(B.n), tun=z(B.n))
+    for job in (_mean_jobs(clip, on) if kept is None else kept):
+        row, n, s0 = job[:3]
+        si = row[0]
+        a = int(clip.key_ix[si[0]])
+        q = slice(int(B.p0[a]), int(B.p0[a + 1]))
+        if kept is None:
+            with torch.enable_grad():
+                lv = [v.requires_grad_(True) for v in _mean_numbers(clip, P, si)]
+                x = _mean_waves(clip, row, n, s0, on, *lv)
+        else:
+            lv, x = job[3:]
+        with torch.no_grad():
+            X = torch.fft.rfft(x.detach(), n)
+            H = clip.H(n)
+            if H is not None:
+                H = H[torch.as_tensor(clip.reg[si], device=dev)]
+                X = X * H
+            Xa = _band_adjoint(clip, row, n, s0, X, Ge)
+            om = torch.arange(n // 2 + 1, device=dev, dtype=F32) * (TWO_PI / n)
+            don = (om * (Xa.real * X.imag - Xa.imag * X.real)).double().sum(1)                # moved by t the spectrum turns by exp(-i om t)
+            if H is not None:
+                Xa = Xa * H.conj()
+            Xa[:, 1:(n + 1) // 2] *= 0.5
+            xa = torch.fft.irfft(Xa, n) * n
+        d = [*torch.autograd.grad(x, lv, grad_outputs=xa.to(x.dtype), allow_unused=True), don]
+        lv = [*lv, don]
+        d = [v if v is not None else torch.zeros_like(u) for v, u in zip(d, lv)]
+        for j, i in enumerate(si):
+            g["lvl_sp"][clip.sp0[i]:clip.sp0[i] + d[0].shape[1]] += d[0][j]
+        st = torch.as_tensor(si, device=dev)
+        g["dec"][q] += d[1]
+        g["att_s"].index_add_(0, st, d[2])
+        g["dmp"][q] += d[3]
+        g["tun"][q] += d[4]
+        g["on"].index_add_(0, st, d[5])
     return g
 
 
