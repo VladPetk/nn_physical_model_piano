@@ -109,9 +109,9 @@ class KeyData:
         self.mix, self.rep, self._start = self.mix_bank, None, {}
         return self
 
-    def life(self, rate_min, er):
+    def life(self, rate_min, er, again=()):
         """As life(), with this key's damper."""
-        return life(rate_min, er, self.damp) if self.damper is None else self.damper.life(rate_min, er)
+        return life(rate_min, er, self.damp) if self.damper is None else self.damper.life(rate_min, er, again)
 
     def gscale(self, vel):
         if self.rep is not None:
@@ -187,6 +187,17 @@ DMAX_REP = int(0.045 * SR)      # the latest hammer looked for
 START_S, START_FADE = 1.5, 0.3  # s: the start's length (the bank's table stops at 0.15), its fade at the end
 
 
+def dose(tau, end, again=()):
+    """Samples the damper has lain on the string by tau (numpy or torch, samples after the modes' onset): from `end` on, less the times it was off again.
+    again: the moments after `end` where it leaves the string, comes back, leaves .. (Strikes.again; empty: it stays down for good)."""
+    t = (end, *again)
+    on = tau > t[0]
+    u = (tau - t[0]) * on
+    for j in range(1, len(t)):                                                    # from t[1] on the damper is up, from t[2] down again, ..
+        u = u + ((tau - t[j]) * (tau > t[j])) * (-1 if j % 2 else 1)
+    return u
+
+
 def rise_(n):
     """The modes' 1 ms onset at sample n (0 before it)."""
     n = np.asarray(n, float)
@@ -217,7 +228,11 @@ class Damper:
     The start (release_start()) is the knock and the strings' attack: between the partials a share `share` of it, per octave, goes on as
     if the key were held, the rest and what is near the partials follows the partials' mean law. off(hold): the sound of the
     release itself, the same whatever the velocity, louder and earlier after a short hold (known at 0.1, 0.3 and 1 s or more; between
-    them carried along the delay OFF_SLIDE and the gain OFF_GAIN per second of hold)."""
+    them carried along the delay OFF_SLIDE and the gain OFF_GAIN per second of hold).
+    The second form (2026-12-11, scripts/spec_rel.py; a file with `law_holds`): a law and a turn of phase per partial at every recorded hold,
+    read on three velocities together (curve(): between the holds straight in dB and in phase over the log of the hold), the start's mean law
+    per hold likewise, and the release's own sound in two parts: one the same at every velocity, one per octave band that grows with the
+    strike as the start's energy in that band does."""
 
     def __init__(self, kd, path):
         z = np.load(path)
@@ -228,14 +243,45 @@ class Damper:
         self.mean = z["mean"] * (math.log(10) / 20) * (self.law is not None)        # the start's: log amplitude
         self.share, self.f, self.f1 = z["share"], z["f"], 440.0 * 2 ** ((kd.k - 69) / 12)
         self._off, self._mask = {}, {}
+        self.lh = z["law_holds"] if "law_holds" in z.files and self.law is not None else None
+        if self.lh is not None:                                                  # law [holds, ncl, knots]
+            self.turn, self.means = z["turn"][:, ix], z["means"] * (math.log(10) / 20)
+            self.kd, self.grown, self.ref_e = kd, z["grown"], z["ref_e"]         # grown [holds, NB, L], at the velocity whose start has the energies ref_e [NB]
+
+    def between(self, hold):
+        """[(which recorded hold, weight)] after `hold` samples (the key's own, from the note-on), the weight in the log of the hold."""
+        x = np.log(self.lh)
+        q = float(np.interp(math.log(max(hold, 1) / SR), x, np.arange(len(x))))
+        i = min(int(q), len(x) - 2)
+        return [(j, w) for j, w in ((i, i + 1 - q), (i + 1, q - i)) if w > 0]
+
+    def curve(self, hold):
+        """[ncl, knots] complex: the log amplitude and, its imaginary part, the turn of phase after `hold` samples (the second form)."""
+        return sum(w * (self.law[j] + 1j * self.turn[j]) for j, w in self.between(hold))
 
     def parts(self, hold):
         """[(which law, weight)] after `hold` samples: their sum in amplitude, the weight going over in the log of the hold."""
         w = float(np.clip(math.log(max(hold, 1) / SR / SHORT) / math.log(LONG / SHORT), 0.0, 1.0))
         return [(i, q) for i, q in ((0, 1.0 - w), (1, w)) if q > 0]
 
-    def life(self, rate_min, er):
+    def life(self, rate_min, er, again=()):
         a, r = LIFE_DB / 20 * math.log(10), rate_min / SR
+        if len(again) and r * er < a and self.law is not None:                    # the damper off and on again: stretch by stretch
+            top, t, u, free = self.law.max((0, 1)), (er, *again, 1 << 40), 0, er
+            for j in range(len(t) - 1):
+                n = int(t[j + 1] - t[j])
+                if j % 2:                                                         # off: the slowest mode's own decay
+                    left = a + float(np.interp(u, self.knots, top)) - r * free
+                    if r * n >= left:
+                        return int(t[j] + max(left, 0) / r)
+                    free += n
+                else:
+                    v = np.arange(u, min(u + n, self.knots[-1]) + 1, 48)
+                    g = np.interp(v, self.knots, top)
+                    if (g <= r * free - a).any() or u + n >= self.knots[-1]:
+                        return int(t[j] + ((v[np.argmax(g <= r * free - a)] if (g <= r * free - a).any() else self.knots[-1]) - u))
+                    u += n
+            return int(t[-2])
         if r * er >= a or self.law is None:
             return int(a / r)
         top, left = self.law.max((0, 1)), -(a - r * er)
@@ -252,19 +298,22 @@ class Damper:
             return np.fft.irfft(np.fft.rfft(W, n) * self._mask[n], n)[..., :n // 2]
         return torch.fft.irfft(torch.fft.rfft(W, n) * torch.as_tensor(self._mask[n], dtype=W.dtype, device=W.device), n)[..., :n // 2]
 
-    def start_gains(self, u):
+    def start_gains(self, u, hold=None):
         """(the gain [len(u)] of all of the start, the gain [NB, len(u)] its part between the partials gets on top), u samples after the
-        key-up: 1 and 0 before it."""
-        g = np.exp(np.interp(u, self.knots, self.mean))
+        key-up: 1 and 0 before it. hold: the key's own, samples from the note-on (the second form)."""
+        m = self.mean if self.lh is None else sum(w * self.means[j] for j, w in self.between(hold))
+        g = np.exp(np.interp(u, self.knots, m))
         return g, self.share[:, None] * (1 - g)[None]
 
-    def release_start(self, W, u):
+    def release_start(self, W, u, hold=None):
         """The start's bands W [NB, L] (numpy) with the key let go: u [L] samples after the key-up."""
-        g, h = self.start_gains(u)
+        g, h = self.start_gains(u, hold)
         return W * g + self.knock(W) * h
 
-    def off(self, hold):
+    def off(self, hold, vel=None):
         """[L] the release's own sound from the key-up on, after `hold` samples."""
+        if self.lh is not None:
+            return self._off2(hold, vel)
         h = round(float(np.clip(hold / SR, self.holds[0], self.holds[-1])), 3)
         if h not in self._off:
             i = int(np.clip(np.searchsorted(self.holds, h) - 1, 0, len(self.holds) - 2))
@@ -276,6 +325,25 @@ class Damper:
                     out = out + q * 10 ** (-OFF_GAIN * d / 20) * shifted(self.wave[j].astype(float), np.array(-OFF_SLIDE * d * SR))
             self._off[h] = out
         return self._off[h]
+
+
+    def _off2(self, hold, vel):
+        """The second form: the part that is the same at every velocity, carried between the recorded holds as off() does, and the part that grows with the strike."""
+        h = float(np.clip(hold / SR, self.lh[0], self.lh[-1]))
+        q = (round(h, 4), float(vel))
+        if q not in self._off:
+            rep, out = self.kd.rep, 0.0
+            _, i, w = rep._at(vel)
+            e = rep._bands()[1]
+            a = np.sqrt(np.exp((1 - w) * np.log(e[i]) + w * np.log(e[i + 1])) / self.ref_e)
+            for j, p in self.between(int(round(h * SR))):
+                d = min(h, 1.0) - min(float(self.lh[j]), 1.0)
+                x = self.wave[j].astype(float)
+                if abs(d) > 1e-4:
+                    x = 10 ** (-OFF_GAIN * d / 20) * shifted(x, np.array(-OFF_SLIDE * d * SR))
+                out = out + p * (x + a @ self.grown[j])
+            self._off[q] = out
+        return self._off[q]
 
 
 class Repeat:
@@ -422,10 +490,10 @@ class Repeat:
 
     def _bands(self):
         """The starts in octave bands [nv, nt, NB, L] and their energies per velocity and band (the takes' mean)."""
-        if not hasattr(self, "_sb"):
+        if not hasattr(self, "_se"):
             self._sb = split_bands(self.st_m).astype(np.float32)
             self._se = np.sum(self._sb.astype(float) ** 2, -1).mean(1) + 1e-30
-        return self._sb, self._se
+        return getattr(self, "_sb", None), self._se                            # (the starts may have been let go: spec_judge.build_store)
 
     def _late(self):
         """Per partial: the power as a quadratic form of the modes' gains over 0-0.6 s and 0.6-3 s (per velocity, the takes' mean), and
@@ -466,14 +534,11 @@ class Repeat:
                 want = float(np.clip(want, -2.0, 2.0))
                 r0 = math.log(max(M[1, j].sum(), 1e-30) / max(M[0, j].sum(), 1e-30))
 
-                def ratio(b):
-                    q = np.exp(b * u)
-                    e, l = q @ M[0, j] @ q, q @ M[1, j] @ q
-                    return math.log(max(l, 1e-30) / max(e, 1e-30)) - r0, e
                 bs = np.linspace(-2.0, 2.0, 81)
-                f = np.array([(ratio(b)[0] - want) ** 2 + 0.01 * b ** 2 for b in bs])
-                b = bs[int(np.argmin(f))]
-                h = h * np.exp(b * u) * math.sqrt(max(M[0, j].sum(), 1e-30) / max(ratio(b)[1], 1e-30))          # the early power kept
+                q = np.exp(bs[:, None] * u)
+                e, l = (np.maximum(((q @ M[i, j]) * q).sum(1), 1e-30) for i in (0, 1))
+                i = int(np.argmin((np.log(l / e) - r0 - want) ** 2 + 0.01 * bs ** 2))
+                h = h * q[i] * math.sqrt(max(M[0, j].sum(), 1e-30) / e[i])                                       # the early power kept
             g[m] = h
         return g
 
@@ -524,6 +589,42 @@ class Repeat:
         return np.concatenate(a), np.concatenate(st), wt / wt.sum()
 
 
+    def refs(self, vel, soft=None):
+        """As members (leave None), the starts by reference: (amplitudes [M, K], which start [M] of starts(), its gain per octave band [M, NB], weights)."""
+        rho = NEIGHBOUR
+        near, i, w = self._at(vel)
+        se, p = self._bands()[1], self.power(vel)
+        e = np.exp((1 - w) * np.log(se[i]) + w * np.log(se[i + 1]))
+        if soft is not None:
+            p, e = p * np.exp(soft[0]), e * np.exp(soft[2])
+        if vel == self.vels[near]:
+            use = [(near, 1.0)] + [(j, rho ** abs(j - near)) for j in range(near - REACH, near + REACH + 1) if j != near and 0 <= j < len(self.vels) and rho > 0]
+        elif w <= 0:
+            use = [(near, 1.0)]
+        else:
+            use = [(j, (1 - w if j <= i else w) * rho ** (i - j if j <= i else j - i - 1)) for j in range(i - REACH + 1, i + 1 + REACH) if 0 <= j < len(self.vels)]
+        nt = self.mem.shape[1]
+        a = [self.mem[j] * self._gains(j, vel, p, None if soft is None else soft[1])[None] for j, _ in use]
+        ref, g, wt = [j * nt + t for j, _ in use for t in range(nt)], [np.sqrt(e / se[j]) for j, _ in use for _ in range(nt)], [q for _, q in use for _ in range(nt)]
+        if soft is not None:
+            wt = [q * (1 - soft[3] + soft[3] * SOFT_PLAIN) for q in wt]
+            for q, A, r, b in self._soft_members(vel, p, e, rho, True):
+                a.append(A)
+                ref += r
+                g += [b] * len(A)
+                wt += [q * soft[3]] * len(A)
+        return np.concatenate(a), np.array(ref), np.stack(g), np.array(wt) / np.sum(wt)
+
+    def starts(self):
+        """[.., NB, L] float32: every fitted take's start in octave bands, velocity by velocity, the soft takes' behind them (refs)."""
+        sb = self._bands()[0]
+        z, o = self.kd.softn, [sb.reshape(-1, *sb.shape[2:])]
+        if z is not None:
+            if "sb" not in z:
+                z["sb"] = split_bands(z["st"].astype(float)).astype(np.float32)
+            o.append(z["sb"].reshape(-1, *sb.shape[2:]))
+        return np.concatenate(o)
+
     def without(self, vel):
         """This table without the velocity vel: what a note at a velocity without takes is predicted from (the powers, the start's
         energies and the hammer's time interpolated, the neighbours' takes as members)."""
@@ -540,12 +641,12 @@ class Repeat:
             self._wo[vel] = o
         return self._wo[vel]
 
-    def _soft_members(self, vel, p, e, rho):
+    def _soft_members(self, vel, p, e, rho, by_ref=False):
         """The soft takes themselves as members: [(weight, amplitudes [nt, K], starts in bands [nt, NB, L])], every partial's power and
         every band of the start brought from the value at their own velocity to p and e (the values wanted, with the pedal)."""
         z, kd = self.kd.softn, self.kd
         vs = z["vels"]
-        if "sb" not in z:
+        if not by_ref and "sb" not in z:
             z["sb"] = split_bands(z["st"].astype(float)).astype(np.float32)
         i = int(np.clip(np.searchsorted(vs, vel) - 1, 0, len(vs) - 2))
         w = float(np.clip((vel - vs[i]) / (vs[i + 1] - vs[i]), 0.0, 1.0))
@@ -559,7 +660,12 @@ class Repeat:
             gm = np.ones(len(kd.cl))
             for ci, c in enumerate(kd.clusters):
                 gm[kd.cl == c] = g[ci]
-            out.append((q, z["mem"][j] * gm[None], z["sb"][j] * np.sqrt(e / (np.exp(bd) * self._bands()[1][k]))[None, :, None]))
+            gb = np.sqrt(e / (np.exp(bd) * self._bands()[1][k]))
+            if by_ref:
+                nt = z["mem"].shape[1]
+                out.append((q, z["mem"][j] * gm[None], [self.mem.shape[0] * self.mem.shape[1] + j * nt + t for t in range(nt)], gb))
+                continue
+            out.append((q, z["mem"][j] * gm[None], z["sb"][j] * gb[None, :, None]))
         return out
 
 
@@ -569,6 +675,7 @@ def repeat(P, S, leave=None, out=()):
     the soft pedal like the rest. leave: the index of a take (of the ones the members are made from) that does not count as a member
     at its own velocity: for scoring that take. out: velocities whose own takes are left out altogether (Repeat.without)."""
     Q, on, end = P.copy(), S.on.copy(), S.end.copy()
+    again = None if S.again is None else list(S.again)
     for i in range(len(S)):
         kd = key_data(int(S.key[i]))
         if kd.rep is None:
@@ -578,6 +685,8 @@ def repeat(P, S, leave=None, out=()):
         Q.start_shift[i] = h - d
         on[i] += d
         end[i] = max(end[i] - d, 0) if end[i] < 1 << 39 else end[i]
+        if S.again is not None:
+            again[i] = tuple(max(int(t) - d, int(end[i])) for t in S.again[i])
         depth = S.soft[i] ** P.soft_gamma.get(int(S.key[i]), 1.0) if S.soft[i] > 0 else 0.0
         sn = kd.soft_numbers(S.vel[i]) if depth > 0 and kd.rep.spread == "takes" else None
         if kd.rep.spread == "takes":
@@ -591,7 +700,7 @@ def repeat(P, S, leave=None, out=()):
             for ci, c in enumerate(kd.clusters):
                 mu[..., kd.cl == c] *= math.exp(0.5 * sw[ci])
         Q.mu[i] = mu
-    return Q, Strikes(S.key, S.vel, on, end, S.soft)
+    return Q, Strikes(S.key, S.vel, on, end, S.soft, again)
 
 
 _KEYS = {}
@@ -668,22 +777,36 @@ class Params:
 
 
 class Strikes:
-    """key, vel, on (sample), end (samples after the onset; large = never), soft (0..1), register."""
+    """key, vel, on (sample), end (samples after the onset; large = never), soft (0..1), register. again (2026-12-11; None, the default:
+    the damper stays down from `end` on for good): per strike the samples after the onset where it leaves the string, comes back, leaves .. after
+    `end` (dose()). While it is off, what is left of the note rings on at its own decay; back down, the release curve goes on from where it
+    stood. Only with a Damper's law, and not in the fast version of spec_fast.py (pianonn/spec_piece.py has it)."""
 
-    def __init__(self, key, vel, on, end=None, soft=None):
+    def __init__(self, key, vel, on, end=None, soft=None, again=None):
         self.key = np.asarray(key, int)
         self.vel = np.asarray(vel, float)
         self.on = np.asarray(on, np.int64)
         self.end = np.full(len(self.key), 1 << 40, np.int64) if end is None else np.asarray(end, np.int64)
         self.soft = np.zeros(len(self.key)) if soft is None else np.asarray(soft, float)
+        self.again = None if again is None else [tuple(int(t) for t in a) for a in again]
+
+    def after(self, i):
+        """Strike i's `again`, () without one."""
+        return () if self.again is None else self.again[i]
+
+    def sub(self, ix):
+        """The strikes ix (indices or a mask)."""
+        ix = np.arange(len(self))[ix]
+        return Strikes(self.key[ix], self.vel[ix], self.on[ix], self.end[ix], self.soft[ix], None if self.again is None else [self.again[i] for i in ix])
 
     def __len__(self):
         return len(self.key)
 
     @staticmethod
-    def from_midi(z, t0=0.0, t1=None, pad=0.0):
+    def from_midi(z, t0=0.0, t1=None, pad=0.0, again=False):
         """From a piece's MIDI dict (notes [n, 4]: key, on s, off s, vel; sustain_t/v; soft_t/v), the strikes with an
-        onset in [t0 - pad, t1), times relative to t0. The end is the key-up, or the pedal's lift if it is down then."""
+        onset in [t0 - pad, t1), times relative to t0. The end is the key-up, or the pedal's lift if it is down then. again (the switch, off by
+        default): after it the damper follows the pedal, off the string at 64 and over, on it under 64; the key struck again changes nothing (a decision)."""
         from .bench import effective_ends
         notes = np.asarray(z["notes"], float)
         ends = effective_ends(notes, z["sustain_t"], z["sustain_v"])
@@ -694,7 +817,22 @@ class Strikes:
         soft = np.where(idx >= 0, sv[np.clip(idx, 0, None)] / 127.0, 0.0) if len(st) else np.zeros(int(m.sum()))
         on = np.round((notes[m, 1] - t0) * SR).astype(np.int64)
         end = np.round((ends[m] - notes[m, 1]) * SR).astype(np.int64)
-        return Strikes(notes[m, 0].astype(int), notes[m, 3], on, end, soft)
+        if again and len(z["sustain_t"]):                                          # the pedal down to the piece's end: the note is never damped (effective_ends ends it after 10 s)
+            st_, dn = np.asarray(z["sustain_t"], float), np.asarray(z["sustain_v"]) >= 64
+            up = np.concatenate([[-np.inf], st_[~dn]])[-1]
+            end[(ends[m] > notes[m, 2]) & (ends[m] > up + 1e-9)] = 1 << 40
+        return Strikes(notes[m, 0].astype(int), notes[m, 3], on, end, soft, None if not again else
+                       [tuple(int(round((t - a) * SR)) for t in pedal_turns(z["sustain_t"], z["sustain_v"], b, c) if t < t1) for a, b, c in zip(notes[m, 1], notes[m, 2], ends[m])])
+
+
+def pedal_turns(st, sv, up, end):
+    """The times after a note's end (its key-up `up`, or the pedal's lift: bench.effective_ends) where the pedal passes 64: down, up, down .. (s)."""
+    st, down = np.asarray(st, float), np.asarray(sv) >= 64
+    j = np.searchsorted(st, end, side="right")                                    # the messages after the end
+    if end > up and (j == 0 or down[j - 1]):                                      # the pedal never lifts (the end is effective_ends' 10 s)
+        return ()
+    d = np.concatenate([[False], down[j:]])
+    return tuple(st[j:][d[1:] != d[:-1]])
 
 
 def life(rate_min, er, damp):
@@ -911,7 +1049,7 @@ def _det(engine, accs, P, S, sk, kd, paths, reg, max_elems, smear=0.0):
             if P.with_start:
                 W = torch.as_tensor(P.start_m[int(i)][mem] if int(i) in P.start_m else kd.start(S.vel[i]), dtype=F32, device=dev)           # [NB, Lw]
                 if kd.damper is not None and S.end[i] < W.shape[1]:
-                    W = torch.as_tensor(kd.damper.release_start(W.cpu().numpy().astype(float), np.arange(W.shape[1]) - LEAD + delay + P.start_shift.get(int(i), 0) - S.end[i]), dtype=F32, device=dev)
+                    W = torch.as_tensor(kd.damper.release_start(W.cpu().numpy().astype(float), dose(np.arange(W.shape[1]) - LEAD + delay + P.start_shift.get(int(i), 0), S.end[i], S.after(i)), S.end[i] + kd.rep.times(S.vel[i])[1]), dtype=F32, device=dev)
                 w = (att[:, None] * W).sum(0)
                 if P.start_cut is not None:
                     tt = torch.arange(w.shape[0], device=dev) - LEAD
@@ -926,7 +1064,7 @@ def _det(engine, accs, P, S, sk, kd, paths, reg, max_elems, smear=0.0):
                 L_mu = int(min(engine.T - on, 30 * SR))
                 parts.append(("mu", L_mu))
             if kd.damper is not None and S.end[i] < 1 << 39:
-                w = torch.as_tensor(kd.damper.off(S.end[i] + kd.rep.times(S.vel[i])[1]), dtype=F32, device=dev)
+                w = torch.as_tensor(kd.damper.off(S.end[i] + kd.rep.times(S.vel[i])[1], S.vel[i]), dtype=F32, device=dev)
                 parts.insert(0, (on + int(S.end[i]), w))
                 Lw = max(Lw, int(S.end[i]) + w.shape[0])
             s0 = int(math.floor((on - LEAD + min(P.start_shift.get(int(i), 0), 0) - Mg) / hm) * hm)
@@ -936,7 +1074,7 @@ def _det(engine, accs, P, S, sk, kd, paths, reg, max_elems, smear=0.0):
             x = torch.zeros(n, dtype=F32, device=dev)
             for p0, w in parts:
                 if p0 == "mu":
-                    x = x + _mean_wave(kd, P, mu, on, s0, n, engine.T, S.end[i], dev)
+                    x = x + _mean_wave(kd, P, mu, on, s0, n, engine.T, S.end[i], dev, 0 if kd.rep is None else kd.rep.times(S.vel[i])[1], S.after(i))
                     continue
                 a = p0 - s0
                 w = w[:max(n - a, 0)]
@@ -958,7 +1096,7 @@ def _det(engine, accs, P, S, sk, kd, paths, reg, max_elems, smear=0.0):
                                   scale=torch.as_tensor([sc_[j] for j in ii], device=dev, dtype=F32) if P.start_m else None)
 
 
-def _mean_wave(kd, P, mu, on, s0, n, T, end, dev):
+def _mean_wave(kd, P, mu, on, s0, n, T, end, dev, on_shift=0, again=()):
     """Re sum_j mu_j phi_j on the frame (mu complex [K], the bank's order)."""
     lam = torch.complex(-torch.as_tensor(kd.rate, dtype=F64, device=dev) * torch.exp(P.dec[kd.k][torch.as_tensor(
         [kd.clusters.index(c) for c in kd.cl], device=dev)]) / SR,
@@ -966,26 +1104,36 @@ def _mean_wave(kd, P, mu, on, s0, n, T, end, dev):
     lv = torch.exp(0.5 * P.lvl[kd.k][torch.as_tensor([kd.clusters.index(c) for c in kd.cl], device=dev)])
     m = torch.as_tensor(mu, dtype=C128, device=dev) * lv.to(C128)
     if kd.damper is not None:
-        return _wave_law(kd, P, lam, m, on, s0, n, T, end, dev).float()
+        return _wave_law(kd, P, lam, m, on, s0, n, T, end, dev, on_shift, again).float()
     U = synth_cols(lam, torch.diag(m), np.array([on]), np.array([end]), np.array([s0]), n, T, kd.damp,
                    np.array([life(float(kd.rate.min()), min(int(end), 1 << 30), kd.damp)]), dev)    # [1, K, n]
     return U[0].sum(0).real.float()
 
 
-def _wave_law(kd, P, lam, m, on, s0, n, T, end, dev):
-    """_mean_wave with the damper's law (Damper): float64 [n]."""
+def _wave_law(kd, P, lam, m, on, s0, n, T, end, dev, on_shift=0, again=()):
+    """_mean_wave with the damper's law (Damper): float64 [n]. on_shift: samples from the note-on to the modes' onset (the hold is counted from the note-on)."""
     tau = s0 + torch.arange(n, device=dev) - on
     t1 = min(int(end), 1 << 30)
     er = t1 if kd.damper.law is not None else 1 << 30
-    cut = kd.life(float(kd.rate.min()), t1)
+    cut = kd.life(float(kd.rate.min()), t1, again)
     ok = (tau >= 0) & (tau < cut) & (tau + on >= 0) & (tau + on < T)
     tz = torch.where(ok, tau, torch.zeros_like(tau)).to(F64)
     before, over = torch.clamp(tz, max=er), torch.clamp(tz - er, min=0)
+    if len(again) and kd.damper.law is not None:
+        over = dose(tz, er, again)
+        before = tz - over
     rise = torch.where(tz < RISE_N, 0.5 * (1 - torch.cos(math.pi * tz / RISE_N)), torch.ones_like(tz)) * ok
     out = torch.zeros(n, dtype=F64, device=dev)
+    two = None if kd.damper.lh is None else kd.damper.curve(t1 + on_shift)
     for ci, c in enumerate(kd.clusters):
         j = torch.as_tensor(np.nonzero(kd.cl == c)[0], device=dev)
         g = 1.0
+        if two is not None:
+            o = over.cpu().numpy()
+            g = torch.polar(torch.exp(torch.as_tensor(np.interp(o, kd.damper.knots, two[ci].real), device=dev) * torch.exp(P.dmp[kd.k][ci])),
+                            torch.as_tensor(np.interp(o, kd.damper.knots, two[ci].imag), device=dev))
+            out = out + (g * (m[j, None] * torch.exp(lam[j, None] * before[None] + 1j * lam[j, None].imag * over[None])).sum(0)).real
+            continue
         if kd.damper.law is not None:
             g = 0.0
             for h, q in kd.damper.parts(t1):
@@ -998,7 +1146,7 @@ def _wave_law(kd, P, lam, m, on, s0, n, T, end, dev):
 
 def _add_off(y, kd, S, i, on, T):
     if S.end[i] < 1 << 39:
-        w, a = kd.damper.off(S.end[i] + kd.rep.times(S.vel[i])[1]), on + int(S.end[i])
+        w, a = kd.damper.off(S.end[i] + kd.rep.times(S.vel[i])[1], S.vel[i]), on + int(S.end[i])
         lo, hi = max(a, 0), min(a + len(w), T)
         if hi > lo:
             y[lo:hi] += w[lo - a:hi - a]
@@ -1065,10 +1213,10 @@ def render_draw(P, S, T, rng, sigma2=0.0, path=None, dev=None):
         rate = kd.rate * np.exp(dec[[kd.clusters.index(c) for c in kd.cl]])
         lam = (-rate + 2j * np.pi * kd.f * pitch * _tuned(kd, P)) / SR
         er = int(min(S.end[i], 1 << 30))
-        cut = kd.life(float(rate.min()), er)
+        cut = kd.life(float(rate.min()), er, S.after(i))
         n = int(min(T - on, cut))
         if kd.damper is not None:
-            y += _wave_law(kd, P, torch.as_tensor(lam), torch.as_tensor(a), on, 0, T, T, S.end[i], torch.device("cpu")).numpy()
+            y += _wave_law(kd, P, torch.as_tensor(lam), torch.as_tensor(a), on, 0, T, T, S.end[i], torch.device("cpu"), kd.rep.times(S.vel[i])[1], S.after(i)).numpy()
             _add_off(y, kd, S, i, on, T)
         elif n > 0:
             tau = np.arange(n)
@@ -1082,7 +1230,7 @@ def render_draw(P, S, T, rng, sigma2=0.0, path=None, dev=None):
         if P.with_start:
             W = kd.start(S.vel[i]) if W_m is None else W_m
             if kd.damper is not None and S.end[i] < W.shape[1]:
-                W = kd.damper.release_start(np.asarray(W, float), np.arange(W.shape[1]) - LEAD + int(P.start_delay.get(k, 0)) + P.start_shift.get(i, 0) - S.end[i])
+                W = kd.damper.release_start(np.asarray(W, float), dose(np.arange(W.shape[1]) - LEAD + int(P.start_delay.get(k, 0)) + P.start_shift.get(i, 0), S.end[i], S.after(i)), S.end[i] + kd.rep.times(S.vel[i])[1])
             w = (np.exp(P.att[k].detach().cpu().numpy())[:, None] * W).sum(0)
             if P.start_cut is not None:
                 w = np.where(np.arange(len(w)) - LEAD < P.start_cut, w, 0.0)
@@ -1126,11 +1274,11 @@ def render_gpu(P, S, T, rng, sigma2=0.0, dev=None):
         rate = kd.rate * np.exp(dec[[kd.clusters.index(c) for c in kd.cl]])
         lam = torch.as_tensor((-rate + 2j * np.pi * kd.f * pitch * _tuned(kd, P)) / SR, dtype=C128, device=dev)
         er = int(min(S.end[i], 1 << 30))
-        cut = kd.life(float(rate.min()), er)
+        cut = kd.life(float(rate.min()), er, S.after(i))
         s0 = max(on, 0)
         n = int(min(T, on + cut) - s0)
         if kd.damper is not None:
-            y[s0:s0 + n] += _wave_law(kd, P, lam, torch.as_tensor(a, dtype=C128, device=dev), on, s0, max(n, 0), T, S.end[i], dev)
+            y[s0:s0 + n] += _wave_law(kd, P, lam, torch.as_tensor(a, dtype=C128, device=dev), on, s0, max(n, 0), T, S.end[i], dev, kd.rep.times(S.vel[i])[1], S.after(i))
             o = np.zeros(T)
             _add_off(o, kd, S, i, on, T)
             y += torch.as_tensor(o, device=dev)
@@ -1143,7 +1291,7 @@ def render_gpu(P, S, T, rng, sigma2=0.0, dev=None):
         if P.with_start:
             W = kd.start(S.vel[i]) if W_m is None else W_m
             if kd.damper is not None and S.end[i] < W.shape[1]:
-                W = kd.damper.release_start(np.asarray(W, float), np.arange(W.shape[1]) - LEAD + int(P.start_delay.get(k, 0)) + P.start_shift.get(i, 0) - S.end[i])
+                W = kd.damper.release_start(np.asarray(W, float), dose(np.arange(W.shape[1]) - LEAD + int(P.start_delay.get(k, 0)) + P.start_shift.get(i, 0), S.end[i], S.after(i)), S.end[i] + kd.rep.times(S.vel[i])[1])
             w = (np.exp(P.att[k].detach().cpu().numpy())[:, None] * W).sum(0)
             if P.start_cut is not None:
                 w = np.where(np.arange(len(w)) - LEAD < P.start_cut, w, 0.0)

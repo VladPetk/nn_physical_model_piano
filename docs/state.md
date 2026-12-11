@@ -254,7 +254,10 @@ is the rows `spec_loss/...`, `spec_notes/...` and `pianoteq/route` in `runs/READ
   though key 68's partial 2 goes from +5.3 to +0.2 dB. 91 % of what is left repeats from strike to strike and is
   mostly a bend over time that the form cannot follow, the two pianos beating differently (`loud_repeat`,
   `loud_bend`); a table of levels that learns it (`spec_loss.Repeating`) scores unseen notes better and cannot make
-  sound. Which loss fits what: open, with the owner (2026-12-11). (2) Cells whose window is shorter than two periods of the
+  sound. By ear the two cannot be told apart: the owner on a blind set (`samples/u4d`, 12 notes of keys 45 60 68, the U4's
+  take then both fits, shape freed): "I don't think I can tell the difference ... They all sound kind of the same"
+  (2026-12-11). So the old loss stays the default on single notes; the tolerant one is for where the model starts
+  far off (another piano), to be tested on Pianoteq's music first. (2) Cells whose window is shorter than two periods of the
   pitch read the phase between partials and spoil levels when 0.5-2 cents remain: left out from 40 ms on, at no
   measured cost. (3) Only the quarter-tone look slopes towards the right tuning; from far a scan of tuning and stretch
   per key is needed. (The first music checks of 2026-12-09, `spec_loss/s2_*`, `f1*`, `h2`-`h10`, were made before
@@ -269,8 +272,82 @@ is the rows `spec_loss/...`, `spec_notes/...` and `pianoteq/route` in `runs/READ
   render brings the model nearer in no class. A re-struck key keeps 0.8 of its old sound's power with the pedal
   fully down and about 0.4 with it part down (the model keeps all). Held by the pedal alone (29 % of the excess):
   not explained. Two renders of a piece are no yardstick for chance: in seven of the ten windows they follow one
-  random sequence. Next (the owner, 2026-12-11): wrap up the single notes (releases, soft pedal, velocities between)
-  before anything is built for music.
+  random sequence.
+- **The release, one pass on single notes** (2026-12-11; `runs/spec_notes/rel_read`, `rel_pass`, scaffold
+  `runs/spec_notes/scaffold74f`, the one to use from here; 2,414 new strikes in
+  `data/pianoteq/steinway_d_dry_release2`, holds chosen from the 93 pieces' MIDI: 60 % of key-ups with the pedal up
+  come under 0.1 s after the strike). The damper's curves had been read at velocity 40 alone. Read per hold on
+  velocities 40, 65, 90: held-out notes outside the valleys between partials 2.20 -> 1.73 dB beyond a draw (the
+  mark of 1.3 missed; a second take of the fitted notes already reads 1.48), the offset gone, held notes unchanged.
+  In music (`runs/spec_music/map2`): a key-up alone with both pedals up 1.64 -> 1.04; with the sustain pedal part
+  of the way down 3.25 -> 3.44, after the pedal's lift 4.03 -> 4.07: what is left of the releases in music is the
+  pedal's, not the single note's. The single-note work is closed here (the owner: one pass; the soft pedal and the
+  velocities between are left to the music, whose MIDI carries both).
+- **Next (the owner, 2026-12-11): train on Pianoteq's music.** "We just need to choose approaches that reasonably
+  are expected to work and try all of them ... maybe we start with the ones that require less and we move on.
+  Because if we take the cheapest approach and see that it does wonderfully, maybe there is no strictly necessary
+  reason to move on to the other ones." The candidates, cheapest first (section "how real music is to be
+  modelled" below): the per-key numbers as they are; a damper with a position; the loss at a re-strike; tables or
+  a network from zero; the ring. No one of them is preferred beforehand. The order after Pianoteq's music in mono
+  (the owner agreed): stereo on Pianoteq, then MAESTRO. The design is checked before anything is trained (the
+  owner: "training might be wasted, if we don't confirm that what is being trained actually makes sense").
+- **A fault found by that check, mended without training** (2026-12-11; `runs/spec_music/design`, `again`): the
+  model ended a note for good when the pedal first passed under 64, though the pedal is back within 0.3 s for 772
+  of 1,045 lifted notes in the test windows and the note then rings on. With the damper acting only while it is
+  down (`spec_model.Strikes.again`, off by default) and every strike of the last 120 s kept in a window's list:
+  loss per cell on the ten test windows 0.854 -> 0.541 (a draw of the model 0.478), 84 % of the excess gone, no
+  class worse; the notes the pedal alone holds, called unexplained above, were this fault (3.35 -> 1.53 dB). Left:
+  the model about 1 dB too loud after a lift (Pianoteq's damper already touches a little above 64: 4-5 dB/s at
+  64-79), the soft pedal's notes (over half of what remains), re-strikes. Not trained yet: one step on 20 training
+  windows (4,417 strikes) costs 86 s (`pianonn/spec_piece.py`, `scripts/spec_judge.py`; 193 s before
+  `runs/spec_music/cheaper`), and 2.2 times that with the damper's law (`pianonn/spec_damper.py`, built, at its
+  start equal to the switch, not trained; planted on one window it was not recovered: `runs/spec_music/law`), so
+  the three runs the owner chose (the per-key numbers alone, the damper's law alone, both) wait for a cheaper step
+  (`runs/spec_music/paper`: the music path makes every member's waveform; the way being built keeps each cell as
+  products of the partials' gains).
+- **The damper's law trained on the music, first run** (2026-12-11; `pianonn/spec_gains.py`,
+  `runs/spec_music/gains`, `runA`). With each cell kept as products of gains a step on the twenty windows takes
+  4.05 s (the exact code about 177 s), a fit under 5 min; results are judged by the exact code. A planted law came
+  back on twenty windows (contact 0.013-0.019 rms off, delays 12.3 / 5.4-6.0 ms for 12 / 6; 94 % of the way by the
+  exact judge), all but the release's own gain: notes landing at one instant add their release sounds as
+  waveforms, to 3.9 times the energy the model expects (a fault in the model's form, open). The music's law (two
+  versions, two starts, alike to 0.02 from pedal 40 up): contact 0.90 at 40, 0.51 at 56, 0.49 at 63, 0.25 at 72,
+  0.05 at 80, 0.001 from 88; delay 39 ms down, 0 up. Against the 378 part-pedal notes, opened after the judge:
+  the delay right (40-60 ms down, 0 up), the contact right from 83 up and too high at 57-75 (0.49 for 0.25 at 63),
+  the travel's form wrong. Test windows: loss per cell 0.5406 -> 0.5276 (a draw 0.48), a quarter of the excess;
+  read in dB by class it gets worse (after the lift 3.39 -> 4.29), in 3.3 % of the places with 0.4 % of the
+  loss's weight, raised over 3 dB where the model was right. Not adopted as it is. Runs B and C not started (the
+  exact step for the per-key numbers is still 86 s). Listening pair: `samples/music_damper`.
+  Read again (`runs/spec_music/runA2`): "too high at 57-75" above was a contact without tilt set against one
+  with it. The law fitted to the part-pedal notes alone and the music's agree: contact within 0.1 from pedal 69 up
+  at 125 Hz, 1 and 4 kHz (0.05-0.24 apart under it), tilt -1.7 at 125 Hz both, delay 30 ms against 41-50, 0 up.
+  The notes' own law on the test windows reads 0.5314 and 1.86 dB beyond a draw, the music's (release sounds of
+  one landing added together, one sound a pedal's lift) 0.5268 and 1.66, today's switch 0.5406 and 1.45: the
+  quiet places raised are the model's fault, not the law's. Open: after a pedal's lift the model is 2-3 dB too
+  loud from 40 ms to 0.6 s after the landing, with one note landing as with eight, though single lift notes are
+  right to 0.5 dB. 378
+  part-pedal single notes (`data/pianoteq/steinway_d_dry_partpedal`, `scripts/pianoteq_pedal.py`) are kept unread
+  as the yardstick for the law the music teaches.
+  The other two runs (`runs/spec_music/runB`, run): the per-key numbers alone (B) and with the law (C), a step 4 s,
+  a planted change found back from two starts (0.84-1.02 of it). Test loss per cell, exact code: the switch 0.5415,
+  run A's form 0.5268, B 0.5304, C 0.5218 (a draw 0.48; C stopped on its count of evaluations, not stalled, the
+  starts 0.0035 apart). B and C are not adopted: the model's median place ends 0.8-0.9 dB over the recording in
+  every class (0.14 before), dB beyond a draw 1.44 -> 2.56 (B), 2.23 (C); after a pedal's lift C 3.43, as the
+  switch. Why is open: the session's guess is the sympathetic resonance these renders have; mine is the default
+  loss's habit of settling too loud where the model misfits (`spec_notes/loud_map`), the level rising as much with
+  the pedal up as down. One lag in place of delay and travel is worse (test 0.5290). Blind pair, the switch
+  against C: `samples/music_keys/`.
+  Three checks on it (`runs/spec_music/loudchecks`, run): both guesses hold, about half each. One volume alone
+  under the default loss goes to +0.87 dB on the training windows and +0.57 on the test ones (the model's own draw
+  -0.003; a planted misfit of 2 dB a key lifts it +0.26, of 4 dB +1.60); without the resonance (`render_off`)
+  +0.17 on test; the mended loss (`spec_loss.Tolerant`, read roughly, test only) +0.17 with the resonance, -0.17
+  without. Run B without the resonance: the median place moves 0.43 dB louder (0.79 with it), decays, damper
+  factors and attack hardly move (+0.6 %, -2.1 %, +0.27 dB), and unseen music gains 4 % of its excess (training
+  0.5232 -> 0.5094, test 0.5220 -> 0.5196): on Pianoteq the scaffold is of the same piano, so little is there for
+  the keys to learn. Test window 2's 270 notes rendered alone under its own pedal lines sum to the passage (median
+  within 0.25 dB; scatter 2-3 dB rms beyond a take's); against them today's switch is 4.1 dB too loud after a lift
+  at the median (4.2-4.4 in the first 150 ms, 5.1 above 1 kHz): the miss is the single note's under a real pedal
+  line. Take 2 of the music set is a near copy of take 1 in 7 of the 10 test pieces.
 - **How real music is to be modelled** (agreed in chat 2026-12-10, nothing built). Every cell needs an expected level
   and how sure the model is. Three layers: what makes sound (each strike, the ring of open strings, pedal, damper and
   key noises, the noise floor: their levels add, notes meeting at random phase, `docs/interactions.md` 2); what
@@ -293,6 +370,14 @@ is the rows `spec_loss/...`, `spec_notes/...` and `pianoteq/route` in `runs/READ
   string's partial picks up whatever the model expects near its frequency, a strike's knock included; per key pair
   with a prior). The mechanism's noises and the room are apart. Its hard part: several of these act on the same
   cell and the loss sees their sum, so only their shape in time and contrasts in the music tell them apart.
+  The owner on that: telling them apart is "more of a nice-to-have" than something the final sound needs; what
+  counts is the sum on unseen music. Forms that exist already in the parked engine (read, not rerun): the pedal's
+  lift and the damper's delay (`pianonn/physics.py` `pedal_lift`, `pedal_damping`, `damper_delay`), the loss at a
+  re-strike per key (`restrike`), tables from zero (`pianonn/interactions.py`), a network that sees each sounding
+  note's state and gives a gain curve per partial group over its life (`pianonn/residual.py`), the room and the
+  two channels (`pianonn/room.py`, `pianonn/stereo.py`). The engine's networks gained 0.006 and 0.010 on held-out
+  music; that was 30 minutes on a model far from the piano under a median-seeking loss, so it does not say what a
+  network learns on this base (the owner: "that model didn't learn anything in general").
 
 ## 3. What holds
 

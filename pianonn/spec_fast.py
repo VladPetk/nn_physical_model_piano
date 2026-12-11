@@ -1084,14 +1084,18 @@ def _mean_waves(clip, row, n, s0, on, lvl, dec, att, dmp=None, tun=None, shp=Non
         live = torch.as_tensor(end < 1 << 30, device=dev)[:, None]
         W = mu * torch.exp(lam[None] * et[:, None]) * live
         om = 1j * lam.imag
-        pt = np.array([[dict(kd.damper.parts(int(e))).get(h, 0.0) for h in (0, 1)] for e in end])
+        if kd.damper.lh is None:                                                 # the short holds' law, the long ones'
+            pt = np.array([[dict(kd.damper.parts(int(e))).get(h, 0.0) for h in (0, 1)] for e in end])
+            laws = [(kd.damper.law[h], pt[:, h]) for h in (0, 1) if pt[:, h].any()]
+        else:                                                                    # a law and a turn of phase for every hold
+            hd = np.array([int(e) + kd.rep.times(clip.S.vel[i])[1] if e < 1 << 30 else -1 for e, i in zip(end, si)])
+            laws = [(kd.damper.curve(h), (hd == h).astype(float)) for h in sorted(set(hd[hd >= 0].tolist()))]
         xa = 0.0
-        for h in (0, 1):                                                         # the short holds' law, the long ones'
-            if not pt[:, h].any():
-                continue
-            lw = torch.as_tensor(kd.damper.law[h], dtype=F64, device=dev)
-            lw = (lw if dmp is None else lw * torch.exp(dmp[:, None]))[ci]                                          # [K, knots]
-            Wh = W * torch.as_tensor(pt[:, h], device=dev)[:, None]
+        for law_, part in laws:
+            lw = torch.as_tensor(law_.real, dtype=F64, device=dev)
+            lw = lw if dmp is None else lw * torch.exp(dmp[:, None])
+            lw = (torch.complex(lw, torch.as_tensor(law_.imag, dtype=F64, device=dev)) if np.iscomplexobj(law_) else lw)[ci]           # [K, knots]
+            Wh = W * torch.as_tensor(part, device=dev)[:, None]
             seg = []
             for q in range(len(kn) - 1):
                 a, b = int(kn[q]), int(min(kn[q + 1], Lu))
@@ -1106,7 +1110,7 @@ def _mean_waves(clip, row, n, s0, on, lvl, dec, att, dmp=None, tun=None, shp=Non
         out = out + place(xa * ri * ok, ont + u - s0t)
     if kd.damper is not None and (end < 1 << 30).any():
         L = kd.damper.wave.shape[1]
-        w = torch.as_tensor(np.stack([kd.damper.off(clip.S.end[i] + kd.rep.times(clip.S.vel[i])[1]) if clip.S.end[i] < 1 << 30 else np.zeros(L) for i in si]), dtype=F32, device=dev)
+        w = torch.as_tensor(np.stack([kd.damper.off(clip.S.end[i] + kd.rep.times(clip.S.vel[i])[1], clip.S.vel[i]) if clip.S.end[i] < 1 << 30 else np.zeros(L) for i in si]), dtype=F32, device=dev)
         out = out + place(w, ont + torch.as_tensor(np.minimum(end, 1 << 30), device=dev)[:, None] + torch.arange(L, device=dev)[None] - s0t)
     if clip.with_start:
         if clip.mem_w:
@@ -1114,7 +1118,7 @@ def _mean_waves(clip, row, n, s0, on, lvl, dec, att, dmp=None, tun=None, shp=Non
         else:
             W0 = clip.start_w[clip.start_ix[torch.as_tensor(si, device=dev)]]
         if kd.damper is not None and (clip.S.end[si] < clip.Lw).any():                                              # released within the start: damped with it
-            e = {int(i): kd.damper.start_gains(np.arange(clip.Lw) - sm.LEAD + int(clip.start_delay[i]) - int(min(clip.S.end[i], 1 << 30))) for i in set(si.tolist())}
+            e = {int(i): kd.damper.start_gains(np.arange(clip.Lw) - sm.LEAD + int(clip.start_delay[i]) - int(min(clip.S.end[i], 1 << 30)), int(min(clip.S.end[i], 1 << 30)) + kd.rep.times(clip.S.vel[i])[1]) for i in set(si.tolist())}
             g, h = (torch.as_tensor(np.stack([e[int(i)][q] for i in si]), dtype=F32, device=dev) for q in (0, 1))
             W0 = W0 * g[:, None] + kd.damper.knock(W0) * h
         w = torch.einsum("sb,sbt->st", torch.exp(att).to(F32), W0)

@@ -47,10 +47,10 @@ def basis(u):
     return H
 
 
-def read_take(y, f, rate, cl, A, hold, dev, ridge=1e-3, ref=None):
+def read_take(y, f, rate, cl, A, hold, dev, ridge=1e-3, ref=None, toward=False):
     """The partials' gains at the knots from one take y (from the note-on on). A [K] its modes' amplitudes at the note-on.
     ref {partial: [knots] dB}: the curve the gain is written against (straight in dB between the knots): the hats alone, straight in
-    amplitude, run 5 dB over a decay of 20 dB between two knots.
+    amplitude, run 5 dB over a decay of 20 dB between two knots. toward: the ridge draws the gains to ref itself (the strike as the table has it), not to 0.
     Returns (partials' numbers, gains [np, knots] complex, power of each partial at the key-up)."""
     n0, n1 = int(round((hold - B0) * SR)), min(int(round((hold + KNOTS[-1]) * SR)), len(y))
     t = torch.arange(n0, n1, device=dev, dtype=F64) / SR
@@ -101,6 +101,9 @@ def read_take(y, f, rate, cl, A, hold, dev, ridge=1e-3, ref=None):
             X = (Zr[:, b0:a1] * H[i, b0:a1]) @ (Zr[:, b0:a1] * H[i + 1, b0:a1]).T
             G[i * d:(i + 1) * d, (i + 1) * d:(i + 2) * d] = X
             G[(i + 1) * d:(i + 2) * d, i * d:(i + 1) * d] = X.T
+    if toward:
+        own = torch.tensor([s ** 0.5 for _, s in P] + [0.0] * npk, dtype=F64, device=dev).repeat(nk)
+        r = r + ridge * torch.diagonal(G) * own
     G = G + torch.diag(ridge * torch.diagonal(G) + 1e-6)
     g = torch.linalg.solve(G, r).reshape(nk, 2, npk)
     g = torch.complex(g[:, 0], g[:, 1]).T
