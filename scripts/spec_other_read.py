@@ -29,6 +29,8 @@ def put(f, run):
         z = np.load(OUT + f"{run}/key{f.k}.npz")
         f.x = {q: torch.as_tensor(z[q], device=f.g.dev) if q in z else u for q, u in f.x.items()}
         f.delta = z["delta"]
+        if "rep" in z:                                                        # the error that repeats, as the fit learnt it
+            f.rep = tuple(torch.as_tensor(z[q], device=f.g.dev) for q in ("rep", "repshare"))
     return f
 
 
@@ -54,7 +56,7 @@ def cmd_score(a):
         for tag, sc, run in W:
             f = put(key_fit(g, k, sc), run)
             with torch.no_grad():
-                E[tag] = f.level()
+                E[tag] = f.corrected()
             if tag == "ceiling":                                                 # the U4's takes are read while its own scaffold is on
                 y, st = F.release_takes(k, -74.0)
             Er[tag] = releases(f, y, st)
@@ -131,6 +133,8 @@ def partials(f, B, cents, fit):
             A, w = f.mem[i]
             y = (A[:, m] * np.exp(0.5 * (x["lvl"] + x["vb"][i])[ci[m]] + x["shp"][ci[m]] * sm.tilt(kd)[m])[None]) @ En
             p = (w / w.sum()) @ (np.abs(y) ** 2)
+            if getattr(f, "rep", None) is not None:                             # the learnt error in the quarter-tone filter at the partial
+                p = p * np.exp(np.interp(np.log2(np.maximum(t, 0.01) / 0.02), np.arange(10) - 0.5, (f.rep[0] * f.rep[1])[np.argmin(np.abs(np.log(f.fc / c))), F.FI[i], 1:11]))
             pw.append(p[t < 1].mean())
             cur = cur + p / p[t < 1].mean()
             u = (t >= 0.05) & (t < 1.55)
@@ -143,9 +147,9 @@ def partials(f, B, cents, fit):
 
 
 class Numbers:
-    """What partials() needs of a key, without the GPU: the key's modes and takes and a run's numbers (as put())."""
+    """What partials() needs of a key, without the GPU: the key's modes and takes and a run's numbers (as put()). rep: with the run's learnt error (spec_fit places()) on."""
 
-    def __init__(self, k, scaffold, run):
+    def __init__(self, k, scaffold, run, rep=False):
         O.set_scaffold(scaffold)
         self.k, self.kd = k, sm.key_data(k).use_repeat(N.FIT_T, N.HELD_V)
         n, nv = len(self.kd.clusters), len(F.FI)
@@ -154,6 +158,10 @@ class Numbers:
             x = dict(lvl=np.full(n, c), vb=np.zeros((nv, n)), dec=np.zeros(n), tun=np.zeros(n))
         else:
             x = dict(np.load(OUT + f"{run}/key{k}.npz"))
+        if rep:
+            self.rep = (x["rep"], x["repshare"])
+            fc = [(l.name, q["fc"]) for l in map(N.sl.Look, N.LOOKS) for q in l.groups]
+            self.fc = np.concatenate([v if nm == "quarter" else np.full(len(v), 1e-3) for nm, v in fc])
         x.setdefault("shp", np.zeros(n))
         self.x = {q: torch.as_tensor(x[q]) for q in ("lvl", "vb", "dec", "tun", "shp")}
         self.mem = [self.kd.rep.members(N.VELS[vi])[::2] for vi in F.FI]
@@ -182,24 +190,29 @@ def summary(T, log, name):
         f"shape, the power over 0.6-3 s against 0-0.6 s {m(z[:, 6])} dB ({m(z[:, 10])})")
 
 
-def cmd_numbers(a):
+def cmd_numbers(a, rep=False):
+    """rep: the numbers read with the learnt error on (a run with --learn), after those of the partials alone."""
     log = C.logger(OUT + a.run + "/log.txt")
+    if rep:
+        log("   WITH the learnt error on the partials' power:")
     log(f"== the fitted numbers against the U4's own bank's ({F.now()}) ==\n   per partial: the power of the first second (dB, over the ten velocities), the fall over 0.1-3 s or 40 dB (%), the place of the line's peak (cents), the shape (dB)")
     T = []
     for k in [int(x) for x in a.keys.split(",")]:
         if not os.path.exists(OUT + f"{a.run}/key{k}.npz"):
             continue
         u, d, v = series(k)
-        r = against(k, partials(Numbers(k, OWN, "own"), *u, True), partials(Numbers(k, BASE, None), *d, True), partials(Numbers(k, BASE, a.run), *v, True))
+        r = against(k, partials(Numbers(k, OWN, "own"), *u, True), partials(Numbers(k, BASE, None), *d, True), partials(Numbers(k, BASE, a.run, rep), *v, True))
         T.append(r)
         log(f"   key {k}; number: level, decay, cents, shape (the Steinway's unfitted): " + "; ".join(
             f"{int(z[1])}: {z[3]:+.1f} dB, {z[4]:+.0f} %, {z[5]:+.1f}, {z[6]:+.1f} ({z[7]:+.1f}, {z[8]:+.0f}, {z[9]:+.1f}, {z[10]:+.1f})" for z in r[r[:, 2] >= 0.01]))
         summary(r, log, f"key {k}")
     T = np.concatenate(T)
-    np.savez(OUT + f"{a.run}/numbers.npz", T=T)
+    np.savez(OUT + f"{a.run}/numbers{'_rep' if rep else ''}.npz", T=T)
     for nm, m in (("keys 28, 36", T[:, 0] < 40), ("keys 45 and up", T[:, 0] > 40)):
         if m.any():
             summary(T[m], log, nm)
+    if not rep and "rep" in np.load(OUT + f"{a.run}/key{int(T[0, 0])}.npz"):
+        cmd_numbers(a, True)
 
 
 # (key, velocity, set, hold s, take): unseen by the fit

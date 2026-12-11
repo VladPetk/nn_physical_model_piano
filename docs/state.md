@@ -1,4 +1,4 @@
-# State of the project (2026-12-02)
+# State of the project (2026-12-02; the route now worked on: section 2a, 2026-12-10)
 
 This is the only place the project's status lives. Other docs are records of what was built and measured; when the
 direction or a result changes, it changes here. Labels as elsewhere: run, read, mine, the owner's (quoted).
@@ -212,6 +212,87 @@ recording (the reset of 2026-11-11).
   grows with the time since the last strike (-13 dB at 160-320 ms, -7 dB past 600 ms; the two floors not taken
   off). So the mismatch left under 3 kHz lies mostly in the ring, not at the strike. This measure cannot say what
   of it is heard: a partial a fraction of a Hz off leaves a large difference and sounds the same.
+
+## 2a. The route being worked on: the loudness loss (2026-12-09 on; written 2026-12-10, updated 2026-12-11)
+
+Since 2026-12-09 the work is on a phase-free loss, not on the waveform route of section 2's later entries. Its record
+is the rows `spec_loss/...`, `spec_notes/...` and `pianoteq/route` in `runs/README.md` and commits `a65669a`,
+`77ab9c2`, `7695632`, `e09f0c0`. All figures below are run (logs under `runs/spec_notes/`), unless labelled.
+
+- **What it is.** The audio goes through three sets of band filters ("looks": quarter-tone, ERB, octave-wide). A
+  cell's cost is r - log r - 1, r = recording / expected level. The model gives every cell's expected level from the
+  MIDI and a per-key bank of partials (levels, decays, tuning, a start per band, a damper law), without rendering; a
+  time offset per strike is searched. No phases are needed. Code: `pianonn/spec_model.py` (the reference),
+  `pianonn/spec_fast.py`, `pianonn/spec_cuda.py`, `pianonn/csrc/spec_kernels.cu` (fused kernels, 114-315 times
+  faster), `scripts/spec_fit.py` (`KeyFit`), `scripts/spec_bank.py`, `scripts/spec_other.py`.
+- **The owner's frame** (2026-12-09): single notes, then simple music, then interactions (pedal on and off first);
+  "At each stage we ensure it actually works." The plan of 2026-12-10 (the owner's): 1. commit; 2. "fix the loud"
+  (below); 3. think how to model real music, "what will actually allow for all the sounds in an actual recording
+  (piano sounds, note interactions, hall, noise, etc.)"; 4. "try on simple Pianoteq music, get it right"; 5. MAESTRO.
+  "First fix things properly and ensure all is good, only then next stage."
+- **Stage 1, Pianoteq's Steinway D single notes** (scaffold `runs/spec_notes/scaffold74e`, 88 keys): an unused take
+  is matched as closely as two takes match each other, nothing fitted: median 0.31 / 0.28 / 0.23 / 0.66 dB at
+  0-40 ms, 40-600 ms, 0.6-6 s, after the key-up. That bank had seen all three takes; the two velocities with no takes
+  at all (50, 90) read 0.33 / 0.33 / 0.27 / 0.61. The fit adds nothing there (the bank is already right). On planted
+  answers the fit puts wrong main levels and decays back (within 0.1 dB of the truth, keys 45 68 84 87; decays no pull,
+  -0.03 %, n 99); tuning errors of 10-45 cents come back to 0.02-1.9 cents on main partials (keys 45 68 87).
+- **Another piano** (Pianoteq's U4 upright, `data/pianoteq/u4_dry`, 8 keys; `runs/spec_notes/u4/`): the Steinway's
+  bank fitted to the U4's notes, read on unseen notes between the unfitted bank and the U4's own bank. Tuning and
+  stretch per key are found by the loss (0.66 cents median on 51 main partials; key 28 was helped). With one level and
+  one decay per partial the main partials from key 45 up ended +4.1 dB too loud and 26 % too fast; with one shape
+  number per partial freed (the balance of its slow and fast modes, `spec_model.tilt`) +0.5 dB, and all 8 keys reach
+  61 % of the way at 40-600 ms and 85 % at 0.6-6 s (levels 0.71 dB, decays 10.3 % off the U4's own). Nothing is learnt
+  after the key-up (the release sound is not among the fitted numbers). The owner, on reference / before / after:
+  "yes the fit defo helps". So one number of a key's inner workings per partial was learnt from another piano's
+  single notes; from music, not tested.
+- **Faults of the loss.** (1) It settles too loud wherever the model cannot match the sound: the cost is lopsided
+  (2x too low costs 0.31, 2x too high 0.19), which is right for chance and wrong for misfit. Mended on 2026-12-10/11
+  by a loss that tolerates an error of the model per patch (`spec_loss.Tolerant`, switch `KeyFit.tol`, off by
+  default; `runs/spec_notes/loud_*`, `u4/tols_*`): on planted notes +0.06 dB, one volume for the unfitted bank +6.93
+  -> +0.22 dB, the U4's main partials with one level and one decay +3.46 -> +0.87 dB (keys 45 60 68, n 19). With the
+  shape number freed it does not beat the old loss there: levels +0.76 against +0.63 dB, decays 19 against 7 % off,
+  though key 68's partial 2 goes from +5.3 to +0.2 dB. 91 % of what is left repeats from strike to strike and is
+  mostly a bend over time that the form cannot follow, the two pianos beating differently (`loud_repeat`,
+  `loud_bend`); a table of levels that learns it (`spec_loss.Repeating`) scores unseen notes better and cannot make
+  sound. Which loss fits what: open, with the owner (2026-12-11). (2) Cells whose window is shorter than two periods of the
+  pitch read the phase between partials and spoil levels when 0.5-2 cents remain: left out from 40 ms on, at no
+  measured cost. (3) Only the quarter-tone look slopes towards the right tuning; from far a scan of tuning and stretch
+  per key is needed. (The first music checks of 2026-12-09, `spec_loss/s2_*`, `f1*`, `h2`-`h10`, were made before
+  stage 1's rebuild.)
+- **Pianoteq's music against the sum of separate notes, nothing fitted** (2026-12-11; `scripts/spec_music.py`,
+  `runs/spec_music/map1`, `reads`; ten windows of 30 s, 3,046 strikes). The level is right (-0.05 dB); the spread is
+  4.0 dB rms where a draw of the model itself shows 3.3 (notes meeting in phase). Beyond that draw, by what is going
+  on: after the pedal's lift 4.2 dB, after the key-up 2.4, held with the pedal down 2.3, re-strikes 2.0, held with
+  the pedal up 1.2. The two releases are 22 % of the places and 40 % of the excess. Much of it is already there on
+  single notes put through the same reading: after the key-up 2.6-3.2 dB, the soft pedal 1.5, velocities between
+  the model's ten 0.5 (held notes at the model's own velocities 0.0). Taking the sympathetic resonance out of the
+  render brings the model nearer in no class. A re-struck key keeps 0.8 of its old sound's power with the pedal
+  fully down and about 0.4 with it part down (the model keeps all). Held by the pedal alone (29 % of the excess):
+  not explained. Two renders of a piece are no yardstick for chance: in seven of the ten windows they follow one
+  random sequence. Next (the owner, 2026-12-11): wrap up the single notes (releases, soft pedal, velocities between)
+  before anything is built for music.
+- **How real music is to be modelled** (agreed in chat 2026-12-10, nothing built). Every cell needs an expected level
+  and how sure the model is. Three layers: what makes sound (each strike, the ring of open strings, pedal, damper and
+  key noises, the noise floor: their levels add, notes meeting at random phase, `docs/interactions.md` 2); what
+  changes a strike (pedals, dampers, a re-strike, which other keys are open: kept wide, per key pair with a prior);
+  the way to the microphones. On the last the owner corrected a too simple form ("You've made it too simple in the
+  past"): levels per partial, per channel and per session belong to the per-key numbers the music adapts, not to a
+  shared tone curve; the hall's tail is its own part with its shape learned, per key with a prior, its scatter going
+  into "how sure". To be tracked from the MIDI and the model itself (the owner: "let's add all that is needed"):
+  each key's damper state at every moment, how loud each string still is, the hall's part of the past. The
+  bookkeeping of free strings exists in `pianonn/ring.py` and `pianonn/stage2_ctx.py`. Not to be done: reading the
+  hall's tail off MAESTRO's releases (it leans on notes that look isolated). Planted hall and noise on Pianoteq's
+  renders only if they reflect a real recording (the owner is wary of planted tests).
+  On 2026-12-11 the middle layer was thought through further (chat, nothing built). The owner, against a rule for
+  re-strikes: "I don't want to start building rules for each case if we can avoid it, shouldn't we have network
+  capacity to absorb it?" The loudness model has no learned part today, so nothing in it can absorb a context. The
+  form proposed (mine; the owner: "like the idea, but let's think this through properly"): one learned part that
+  starts at "changes nothing", for the three things that act on strings: a hammer on a string that already moves
+  (the old sound per partial, with its scatter, the phase being unknown); a damper whose position is continuous
+  (key, pedal value and path, sostenuto; each partial's decay for as long as it touches); the bridge (a free
+  string's partial picks up whatever the model expects near its frequency, a strike's knock included; per key pair
+  with a prior). The mechanism's noises and the room are apart. Its hard part: several of these act on the same
+  cell and the loss sees their sum, so only their shape in time and contrasts in the music tell them apart.
 
 ## 3. What holds
 

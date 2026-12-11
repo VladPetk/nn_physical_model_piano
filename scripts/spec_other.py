@@ -253,12 +253,25 @@ def cmd_mend(a):
             t0, log = time.perf_counter(), logs[v]
             f.x, f.delta, f.log = {q: u.clone() for q, u in x0.items()}, d0.copy(), log
             form(f, v, notes, w0)
-            f.fit(tmax=a.tmax)
+            f.tol, f.tol_strikes, f.tol_by = a.tol or None, not a.tol_bare, a.tol_by
+            f.pw, f.learn, f._kept0 = a.pw, a.learn, (None, None)
+            if a.raw:                                                            # without the correction for notes outside the prediction
+                f.wb, f.A = None, notes if f.long is None else f.long(notes)
+            if a.after:                                                          # no fit: that run's numbers, the repeating error learnt on what they leave
+                z = np.load(OUT + f"{a.after}/key{k}.npz")
+                f.x, f.delta = {q: torch.as_tensor(z[q], device=g.dev) for q in f.x}, z["delta"]
+            else:
+                f.fit(tmax=a.tmax)
             F.describe(f, log)
             s = f.x["shp"].cpu().numpy()
             big = f.energy >= 0.01
             log(f"      shape numbers (one unit: a mode ten times slower gains 20 dB): 1 %+ partials " + " ".join(f"{u:+.2f}" for u in s[big]) + f"; the others 10-90 % {np.quantile(s[~big], 0.1):+.2f}..{np.quantile(s[~big], 0.9):+.2f}")
-            np.savez(OUT + a.run + v + f"/key{k}.npz", delta=f.delta, scan=np.load(OUT + f"fit2/key{k}.npz")["scan"], energy=f.energy, **{q: u.detach().cpu().numpy() for q, u in f.x.items()})
+            rep = {}
+            if a.learn:
+                f.tolerate()
+                log(f"      the repeating error: " + ", ".join(f"{q} {u:.2f}" for q, u in f._tol.numbers.items()) + f" (sc, sv, sr in nepers; one is {1 / DB:.2f} dB); a strike's say {100 * f._tol.say:.0f} %, on the partials' numbers {100 * f.kept:.2f} %")
+                rep = {q: u.cpu().numpy() for q, u in zip(("rep", "repshare"), f.places())}
+            np.savez(OUT + a.run + v + f"/key{k}.npz", **rep, delta=f.delta, scan=np.load(OUT + f"fit2/key{k}.npz")["scan"], energy=f.energy, **{q: u.detach().cpu().numpy() for q, u in f.x.items()})
             log(f"      ({t1:.0f} s the shared start, {time.perf_counter() - t0:.0f} s this fit)")
         del f
         sm._KEYS.clear()
@@ -273,6 +286,13 @@ if __name__ == "__main__":
     ap.add_argument("--tmax", type=float, default=120.0)
     ap.add_argument("--scan-only", action="store_true")
     ap.add_argument("--forms", default="ABC")
+    ap.add_argument("--tol", default="", help="mean or sums: the loss with the model's own error in it (spec_loss.Tolerant)")
+    ap.add_argument("--tol_by", default="key", choices=("key", "filter"), help="the model's own error: one a key, or one a filter")
+    ap.add_argument("--learn", action="store_true", help="with --tol: the part of the model's error that repeats learnt (spec_loss.Repeating)")
+    ap.add_argument("--after", default="", help="with --learn: no fit, the repeating error learnt on the end of this run")
+    ap.add_argument("--tol_bare", action="store_true", help="without the strikes' own scatter in it")
+    ap.add_argument("--pw", type=float, default=300.0, help="what the priors are multiplied by (KeyFit.pw)")
+    ap.add_argument("--raw", action="store_true", help="without KeyFit.excess")
     ap.add_argument("--start", default="{}")
     ap.add_argument("--start-from", default="scan2")
     ap.add_argument("--note", default="")

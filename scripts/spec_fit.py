@@ -61,6 +61,20 @@ class Grid:
         return self.S.floor(db)
 
 
+def filters(S):
+    """[ntot] a number per filter, the same for all its cells."""
+    n = np.concatenate([np.full(len(g["ix"]), S.E.n // g["hop"]) for l in S.looks for g in l.groups])
+    return np.repeat(np.arange(len(n)), n)
+
+
+NJ_HELD, NJ = 11, 21                    # the stretches of time of a note: held (0 .. 5.12 s on), after the key-up
+
+
+def stretch(u):
+    """time_patches numbers (the key-up's 40 on) -> 0 .. NJ - 1."""
+    return np.where(u >= 40, NJ_HELD + np.minimum(u - 40, NJ - NJ_HELD - 1), np.minimum(u, NJ_HELD - 1))
+
+
 def takes_long(k, floor, seed=0):
     """[3, NV SEG] the three takes of every velocity, one after another, each with its own noise (the seeds of milestone 0)."""
     out = np.zeros((3, NV * SEG))
@@ -111,6 +125,10 @@ class KeyFit:
         # another instrument's notes (scripts/spec_other.py): the priors' centres and widths, the strike times they are centred on, the short releases scored
         self.mid, self.sd, self.d0, self.foreign = {}, dict(lvl=6 * DB, dec=0.3), np.zeros(NV, np.int64), False
         self.free_tune = False                               # the partials' tuning (cents) free: tune()
+        self.learn, self.rep, self._kept0 = False, None, (None, None)           # with tol: the part of the model's error that repeats learnt (spec_loss.Repeating); rep: its numbers (places())
+        self.tol_by = "key"                                  # with tol: the model's own error, one a key, or ("filter") one a filter
+        self.tol_strikes = True                              # with tol: the strikes' own scatter (Tolerant.strikes) in it
+        self.tol, self.kept, self._tol, self._rtol = None, 1.0, None, None      # tol "mean" / "sums": the loss with the model's own error in it (spec_loss.Tolerant); None: the old one
         self.free_shape = False                              # the balance between a partial's slow and fast modes (spec_model.tilt) free
         self.long = self.rlong = None                        # the cells read through longer windows (Longer), of the long clip and of the releases
         self.own, self.wb = 1.0, None                        # own_weight's factor (0: a take scored without itself, the runs before 2026-12-10 14:00); outside()
@@ -172,7 +190,100 @@ class KeyFit:
         add("lvl", self.sd["lvl"]); add("vb", 3 * DB); add("vb", 1 * DB, True); add("dec", self.sd["dec"]); add("dmp", 0.3); add("tun", TUNE_SD); add("shp", SHAPE_SD)
         add("att", 6 * DB / 2); add("att", 2 * DB / 2, True)
         v += float(0.5 * np.sum(((self.delta - self.d0)[FI] / (0.001 * SR)) ** 2))
-        return self.pw * v, {q: self.pw * t for q, t in g.items()}
+        pw = self.pw * self.kept                                              # against the old loss PW made up for the misfit a partial's cells share; the part the loss now takes itself is taken off
+        return pw * v, {q: pw * t for q, t in g.items()}
+
+    def tolerate(self):
+        """With tol set: the patches (a filter, a strike, stretches of time twice as long each, from the note-on and anew from the key-up) and the model's error s as the
+        likelihood has it at the numbers as they stand: one for the held notes, one for the short releases. Called before every round of fit()."""
+        self._tol = self._rtol = None
+        if self.tol is None:
+            self.kept = 1.0
+            return
+        g, w = self.g, (self.w if self.wb is None else self.w * self.wb)
+        t = g.S.t * SR - g.seg * SEG - N.PRE
+        u = np.where(t >= N.HOLD, 40 + sl.time_patches(t / SR - N.HOLD / SR), sl.time_patches(t / SR))
+        fi = filters(g.S)
+        m = (sl.Repeating if self.learn else sl.Tolerant)(torch.as_tensor((fi * NV + g.seg) * 80 + u, device=g.dev), w, self.fl, self.tol)
+        m.filter = torch.zeros(m.nb, dtype=torch.int64, device=g.dev).scatter_(0, m.b, torch.as_tensor(fi, device=g.dev)[m.ix])
+        m.seg = torch.zeros(m.nb, dtype=torch.int64, device=g.dev).scatter_(0, m.b, g.segt[m.ix].long())
+        with torch.no_grad():
+            E = self.crossed() if not self.nd else [self.level()] * self.nd
+        if self.tol_strikes:
+            self._strikes(m, self.c, self.params(), self.delta, self.long)
+        pairs = [(self.A[i], E[i]) for i in range(len(E))]
+        if self.learn:
+            j = torch.zeros(m.nb, dtype=torch.int64, device=g.dev).scatter_(0, m.b, torch.as_tensor(stretch(u), device=g.dev)[m.ix])
+            v, q = [x.ravel() for x in np.meshgrid(np.arange(NV), np.arange(NJ), indexing="ij")]
+            self._learnt(m, m.filter, m.seg * NJ + j, v, np.where(q < NJ_HELD, q, q + 100), int(fi.max()) + 1, pairs, 0)
+        else:
+            m.fit_s(pairs, by=m.filter if self.tol_by == "filter" else None)
+        self._tol, self.kept = m, m.kept
+        if self.after and self.kd.damper is not None:
+            self._rtol = "due"                                                # _releases() makes it where it has the level
+
+    def _learnt(self, m, row, col, vel, pos, nrow, pairs, which):
+        m.place(row, col, vel, pos, nrow)
+        was = self._kept0[which]
+        if was is not None and was[1].shape == m.shape:
+            m.p, m.f = was
+        m.numbers = m.fit_prior(pairs, most=200 if was is None else 60)
+        self._kept0 = tuple((m.p, m.f) if i == which else x for i, x in enumerate(self._kept0))
+
+    def places(self):
+        """(f [filters, NV, NJ], the share of sound it was learnt at, the same shape): the repeating error at the numbers as they stand, predicted for the velocities not fitted."""
+        m = self._tol
+        with torch.no_grad():
+            E = self.crossed() if not self.nd else [self.level()] * self.nd
+            m.joint([(self.A[i], E[i]) for i in range(len(E))], False)
+        o = torch.zeros(m.shape[0] * m.shape[1], dtype=F64, device=self.g.dev)
+        o[m.at] = m.ro
+        o = o.reshape(m.shape[0], NV, NJ)
+        for v in range(NV):
+            if v not in FI:
+                o[:, v] = 0.5 * (o[:, v - 1] + o[:, v + 1])
+        return m.f.reshape(o.shape), o
+
+    def corrected(self):
+        """[ntot] the expected level with the repeating error on it (rep: what places() gave), on the cells the fit reads (held, or after the key-up) at every velocity."""
+        g, E = self.g, self.level()
+        if self.rep is None:
+            return E
+        f, sh = self.rep
+        t = (g.S.t * SR - g.seg * SEG - N.PRE) / SR
+        j = np.where(t >= N.HOLD / SR, 40 + sl.time_patches(t - N.HOLD / SR), sl.time_patches(t))
+        at = torch.as_tensor((filters(g.S) * NV + g.seg) * NJ + stretch(j), device=g.dev)
+        on = g.keep & torch.as_tensor(t >= 0, device=g.dev) & (g.w_upto > 0 if not hasattr(self, "short") else ~self.short)
+        su = lambda x: torch.zeros(f.numel(), dtype=F64, device=g.dev).index_add_(0, at[on], (g.w_all * x)[on].double())
+        mine = (1 - su(self.fl) / su(E).clamp(min=1e-30)).clamp(0, 1)
+        return E * torch.where(on, torch.exp(torch.maximum(mine, sh.reshape(-1)) * f.reshape(-1))[at], 1.0).float()
+
+    def _strikes(self, m, c, Q, delta, long=None):
+        """Tolerant.strikes from the members of clip c at its params Q; m.seg: every patch's strike."""
+        M = max(len(x) for x in c.mem_s.values()) if isinstance(c.mem_s, dict) else max(len(x) for x in c.mem_s)
+        sh = np.zeros((M, c.ns))
+        for i in range(c.ns):
+            q = np.asarray(c.mem_s[i], float)
+            c.cls[i], sh[:len(q), i] = np.arange(len(q)), q / q.sum()
+        with torch.no_grad():
+            L = fa.split_levels(c, Q, M, delta)
+            c.cls = {}
+            m.strikes(L if long is None else long(L), torch.as_tensor(sh, device=self.g.dev)[:, m.seg])
+
+    def deviances(self, pairs, w, grad=True):
+        """(the loss of the notes on their expected levels, [(A, E)], [its gradient by each E])."""
+        if self._tol is not None and self.learn:
+            return self._tol.joint(pairs, grad)
+        o = [self.deviance(A, E, w, grad) for A, E in pairs]
+        return sum(v for v, _ in o), [G for _, G in o]
+
+    def deviance(self, A, E, w, grad=True):
+        """(the loss of the notes A [ntot] on the expected level E, its gradient by E)."""
+        if self._tol is not None:
+            return self._tol.cost(A, E, grad)
+        E = torch.where(w > 0, E, torch.ones_like(E))
+        r = torch.where(w > 0, A / E, torch.ones_like(E))
+        return float((w.double() * (r.double() - torch.log(r.double()) - 1)).sum()), w * (1 - r) / E if grad else None
 
     def level(self, x=None, delta=None):
         with torch.no_grad():
@@ -256,12 +367,8 @@ class KeyFit:
             fl = self.fl * torch.exp(x["noise"]).float()
             al, fac = self.own_weight()
             Ex = [(L[1 - t] + L[2] + al * L[t]) * fac + fl for t in (0, 1)]
-            tot, Gt = 0.0, []
-            for t in N.FIT_T:
-                E = torch.where(w > 0, Ex[t], torch.ones_like(Ex[t]))
-                r = torch.where(w > 0, self.A[t] / E, torch.ones_like(E))
-                tot += float((w.double() * (r.double() - torch.log(r.double()) - 1)).sum())
-                Gt.append(w * (1 - r) / E * fac)
+            tot, Gt = self.deviances([(self.A[t], Ex[t]) for t in N.FIT_T], w, grad)
+            Gt = [G * fac if grad else 0.0 for G in Gt]
             G = Gt[0] + Gt[1]
         self.neval += 1
         tot += rl
@@ -301,11 +408,30 @@ class KeyFit:
         with torch.no_grad():                                                # no partial has a random part: the members' levels are all there is
             E = fa.split_levels(c, P, 1, dl, kept)
             E = torch.where(w > 0, (E if self.rlong is None else self.rlong(E))[0] + fl * torch.exp(x["noise"]).float(), torch.ones_like(fl))
-            r = torch.where(w > 0, A / E, torch.ones_like(fl))
-            l = (w.double() * (r.double() - torch.log(r.double()) - 1)).sum()
+            if self._rtol == "due":
+                S, seg, _, _ = release_grid(self.g.dev)
+                u = S.t - seg * RSEG / SR - N.PRE / SR
+                up = u - np.array(RH * 2)[seg]
+                self._rtol = (sl.Repeating if self.learn else sl.Tolerant)(torch.as_tensor((filters(S) * 6 + seg) * 80 + np.where(up >= 0, 40 + sl.time_patches(up), sl.time_patches(u)), device=self.g.dev), w, fl, self.tol)
+                m = self._rtol
+                if self.tol_strikes or self.learn:
+                    m.seg = torch.zeros(m.nb, dtype=torch.int64, device=self.g.dev).scatter_(0, m.b, torch.as_tensor(seg, device=self.g.dev)[m.ix].long())
+                if self.tol_strikes:
+                    self._strikes(m, c, P, dl, self.rlong)
+                if self.learn:                                                # the holds in the place of the velocities
+                    at = lambda x: torch.zeros(m.nb, dtype=torch.int64, device=self.g.dev).scatter_(0, m.b, torch.as_tensor(x, device=self.g.dev)[m.ix].long())
+                    v, q = [x.ravel() for x in np.meshgrid(np.arange(6), np.arange(NJ), indexing="ij")]
+                    fi = filters(S)
+                    self._learnt(m, at(fi), m.seg * NJ + at(stretch(np.where(up >= 0, 40 + sl.time_patches(up), sl.time_patches(u)))), v, np.where(q < NJ_HELD, q, q + 100), int(fi.max()) + 1, [(A, E)], 1)
+                else:
+                    self._rtol.fit_s([(A, E)])
+            if self._rtol is not None:
+                l, G = self._rtol.cost(A, E, grad) if not self.learn else [x if i == 0 else x[0] for i, x in enumerate(self._rtol.joint([(A, E)], grad))]
+            else:
+                r = torch.where(w > 0, A / E, torch.ones_like(fl))
+                l, G = (w.double() * (r.double() - torch.log(r.double()) - 1)).sum(), w * (1 - r) / E
             if not grad:
                 return float(l), {}
-            G = w * (1 - r) / E
         b = fa.split_backward(c, P, G[None] if self.rlong is None else self.rlong.adjoint(G[None]), dl, kept)
         ls = b["lvl_sp"].reshape(len(M), self.ncl)
         return float(l), dict(lvl=ls.sum(0), vb=M.T @ ls, dec=b["dec"], dmp=b["dmp"], tun=b["tun"], shp=b["shp"], att=M.T @ b["att_s"])
@@ -317,12 +443,8 @@ class KeyFit:
         with torch.no_grad():
             E = fa.split_levels(self.c, self.params(x), 1, self.delta, kept)[0]
             E = (E if self.long is None else self.long(E[None])[0]) + self.fl * torch.exp(x["noise"]).float()
-            E = torch.where(w > 0, E, torch.ones_like(E))
-            tot, G = 0.0, torch.zeros_like(E)
-            for t in range(self.nd):
-                r = torch.where(w > 0, self.A[t] / E, torch.ones_like(E))
-                tot += float((w.double() * (r.double() - torch.log(r.double()) - 1)).sum())
-                G += w * (1 - r) / E
+            tot, G = self.deviances([(self.A[t], E) for t in range(self.nd)], w, grad)
+            G = sum(G) if grad else None
         rl, rg_ = self._releases(x, grad) if self.foreign and self.after and self.kd.damper is not None else (0.0, {})
         tot += rl
         self.neval += 1
@@ -342,6 +464,9 @@ class KeyFit:
         Ex = self.crossed(None, delta) if not self.nd else [self.level(None, delta)] * self.nd
         o = 0.0
         for t in (range(self.nd) if self.nd else N.FIT_T):
+            if self._tol is not None:
+                o = o + torch.bincount(self._tol.seg, self._tol.cost(self.A[t], Ex[t], False, True)[0], minlength=NV)
+                continue
             E = torch.where(w > 0, Ex[t], torch.ones_like(Ex[t]))
             r = torch.where(w > 0, self.A[t] / E, torch.ones_like(E)).double()
             o = o + torch.bincount(self.g.segt, w.double() * (r - torch.log(r) - 1), minlength=NV)
@@ -351,7 +476,7 @@ class KeyFit:
     def search(self, steps):
         """Every velocity's offset moved by the best of steps (samples), all velocities at once."""
         sd = 0.001 * SR
-        L = np.stack([self.seg_loss(self.delta + s) + self.pw * 0.5 * ((self.delta - self.d0 + s) / sd) ** 2 for s in steps])
+        L = np.stack([self.seg_loss(self.delta + s) + self.pw * self.kept * 0.5 * ((self.delta - self.d0 + s) / sd) ** 2 for s in steps])
         d = np.array(steps)[L.argmin(0)]
         d[[i for i in range(NV) if i not in FI]] = 0
         self.delta = self.delta + d
@@ -376,7 +501,7 @@ class KeyFit:
             if self.stop is not None:
                 if t <= min(hist):
                     best[0] = x
-                if len(hist) > W + 2 and min(hist[:-W]) - min(hist) < self.stop * min(hist):     # under that share in the last W evaluations
+                if len(hist) > W + 2 and min(hist[:-W]) - min(hist) < max(self.stop * self.kept * min(hist), 0.2 * self.learn):     # under that share in the last W evaluations
                     raise Stalled
             return torch.tensor(t, dtype=F64)
         try:
@@ -394,6 +519,7 @@ class KeyFit:
         period follow the period itself, and a quarter of a cent moves that out of step within seconds: their loss has a pit half a cent wide and is flat
         outside it (runs/spec_notes/s2_tune). The quarter-tone look rises smoothly from the right tuning to a semitone off."""
         self.free_tune, w = True, self.w
+        self._tol, self._rtol, self.kept, self._kept0 = None, None, 1.0, (None, None)       # on one look, and by the old loss whatever tol says
         self.w = w * (torch.as_tensor(self.g.S.li, device=self.g.dev) == 0)
         h = self.lbfgs(iters)
         self.w = w
@@ -411,10 +537,14 @@ class KeyFit:
         times 14 samples off). stop (the default STOP): a descent ends when the loss fell by under that share of itself in six evaluations, the
         fit when a whole round, descent and search, brought under ROUND times that and no time moved by more than a sample. stop None: the strict rule."""
         t0 = time.perf_counter()
+        self.tolerate()
         l0 = sum(self.evaluate(self.x, False))
         hist, pv0 = [l0], self.prior(self.x)[0]
         why = "the cap of rounds"
         for r in range(rounds):
+            s0 = None if not r or self._tol is None else self._tol.numbers["sc"] if self.learn else self._tol.s
+            if r:
+                self.tolerate()
             h = self.lbfgs(iters if r else max(iters, 60))
             d = self.search(range(-48, 49, 8) if r == 0 else (-4, -2, -1, 0, 1, 2, 4))
             if r == 0:
@@ -425,8 +555,16 @@ class KeyFit:
                 self.neval -= 1
             if r in (0, 1, 3) or r % 4 == 3:
                 self.log(f"      key {self.k} round {r + 1}: {self.neval} evaluations, {time.perf_counter() - t0:.0f} s, loss {hist[-1]:.1f} (start {l0:.1f}); largest move of an offset this round {np.abs(d).max()} samples")
-            lim = max(2e-7 * hist[-1], 1.0) if self.stop is None else ROUND * self.stop * hist[-1]
-            if r > 0 and hist[-2] - hist[-1] < lim and np.abs(d).max() <= 1:
+            if self._tol is not None and (r < 6 or r % 4 == 3):
+                if self.learn:
+                    say = lambda m: f"repeating: constant {m.numbers['sc'] / DB:.2f} dB, moving {m.numbers['sv'] / DB:.2f} (over {m.numbers['lv']:.1f} velocities), over {m.numbers['lt']:.1f} doublings; left per strike {m.s / DB:.2f} dB"
+                    self.log(f"      key {self.k} round {r + 1}: {say(self._tol)}" + ("" if self._rtol is None else f" | releases {say(self._rtol)}") + f"; a strike's say once that is known {100 * self._tol.say:.0f} %, the say on the partials' numbers {100 * self.kept:.2f} %")
+                rel = "" if self._rtol is None else f", of the releases {self._rtol.s / DB:.2f}"
+                self.log(f"      key {self.k} round {r + 1}: the model's own error {self._tol.s / DB:.2f} dB{rel}; the sounding patches keep {100 * self.kept:.0f} % of their say; loss {hist[-1]:.1f}")
+            lim = max(2e-7 * hist[-1], 1.0) if self.stop is None else max(ROUND * self.stop * self.kept * hist[-1], 1.0 * self.learn)      # learnt: the loss is in likelihood's own units, a fifth of one in six evaluations, one in a round (a decision)
+            size = lambda: self._tol.numbers["sc"] if self.learn else self._tol.s
+            still = self._tol is None or (s0 is not None and abs(size() / s0 - 1) < (0.05 if self.learn else 0.02))
+            if r > 0 and hist[-2] - hist[-1] < lim and np.abs(d).max() <= 1 and still:
                 why = f"stalled (the loss fell by under {lim:.0f} over a round, no offset moved by more than a sample)"
                 break
             if time.perf_counter() - t0 > tmax:

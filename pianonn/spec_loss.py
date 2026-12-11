@@ -390,3 +390,261 @@ def is_div(Y, E, w=None):
     r = Y / E
     d = r - torch.log(r) - 1.0
     return d if w is None else d * w
+
+
+def time_patches(t, t0=0.020):
+    """The stretch of time of every cell, t [n] seconds since the event: 0 before it, 1 up to t0, then stretches each twice as long as the last."""
+    return np.where(t < 0, 0, np.where(t < t0, 1, 2 + np.floor(np.log2(np.maximum(t, t0) / t0)))).astype(np.int64)
+
+
+class Tolerant:
+    """The same comparison for a model that is only right to within some dB (runs/spec_notes/loud_map). is_div takes every deviation for chance, and a misfit that
+    scatters evenly in dB then lifts the level (the mean of r is 1 only for a level s^2 / 2 nepers too high). Here the cells of a patch (a filter, a strike, a
+    stretch of time) share an error of the model, level = E exp(u), u normal with sd s x the patch's share of sound over the noise floor, integrated out by
+    Laplace's approximation. s = 0 is is_div, to the constant; with s large the cost is (the patch's error in dB)^2, even in dB. s is fitted by the same
+    likelihood (fit_s). Notes also differ from strike to strike, and that is chance the expected level knows of: it is their mean, and their mean in dB lies under it (0.2 dB
+    early in a note, 2 dB at its end: runs/spec_notes/loud_map, loud_short). strikes() takes that shortfall and its spread, read off the model's own members: u then has the
+    shortfall for its centre and the two variances added. stat "mean": the patch is read by the mean of r; "sums": by sum A / sum E, so that within a patch the pattern in time is not read.
+
+    patch [n]: every cell's patch; w [n]: the weights (a patch's sum is its number of independent readings); fl [n]: the noise floor."""
+
+    def __init__(self, patch, w, fl, stat="mean"):
+        self.stat, self.n0, self.ix = stat, len(w), torch.nonzero(w > 0)[:, 0]
+        self.b = torch.unique(patch[self.ix], return_inverse=True)[1]
+        self.nb = int(self.b.max()) + 1
+        self.w = w[self.ix].double()
+        self.Fl_cells = fl[self.ix].double()
+        self.W, self.Fl = self._sum(self.w), self._sum(self.w * self.Fl_cells)
+        self.s, self.v = 0.0, None
+        self.c = self.t2 = torch.zeros(self.nb, dtype=F64, device=w.device)
+
+    def _sum(self, x):
+        return torch.zeros(self.nb, dtype=F64, device=x.device).index_add_(0, self.b, x)
+
+    def _read(self, A, E):
+        """(R, the term of log E) per patch."""
+        if self.stat == "sums":
+            Em = self._sum(self.w * E)
+            return self._sum(self.w * A) / Em, self.W * torch.log(Em / self.W)
+        return self._sum(self.w * A / E) / self.W, self._sum(self.w * torch.log(E))
+
+    def share(self, pairs):
+        """[nb] the share of sound in a patch, the recording's or the model's, whichever is larger, at the pairs [(A, E)] given."""
+        o = torch.zeros(self.nb, dtype=F64, device=self.w.device)
+        for A, E in pairs:
+            for X in (A, E):
+                o = torch.maximum(o, 1 - self.Fl / self._sum(self.w * X[self.ix].double()))
+        return o
+
+    def strikes(self, members, share):
+        """members: the levels [n] of every member of the prediction in turn (an iterable), each times its share, without the floor; share [M, nb] (0: the patch's strike has no
+        such member; a patch's shares add to 1). Each member is read as a note against the others."""
+        L = [m[self.ix].double() for m in members]
+        E, fl = sum(L), self.Fl_cells
+        c, c2, n = 0.0, 0.0, 0.0
+        for l, p in zip(L, share):
+            on = (p > 0) & (p < 1 - 1e-6)
+            q = torch.where(on, p, torch.full_like(p, 0.5))
+            d = torch.log(self._read(l / q[self.b] + fl, (E - l).clamp(min=0) / (1 - q)[self.b] + fl)[0])
+            p = torch.where(on, p, torch.zeros_like(p))
+            c, c2, n = c + p * d, c2 + p * d * d, n + p
+        n = n.clamp(min=1e-9)
+        self.c, self.t2 = c / n, (c2 / n - (c / n) ** 2).clamp(min=0)
+
+    @staticmethod
+    def _best(R, W, v):
+        """y = W v R exp(-u) at the likeliest u, u = y - W v: the root of y + log y = log(W v R) + W v."""
+        x = torch.log((W * v * R).clamp(min=1e-300)) + W * v
+        z = torch.where(x > 1, torch.log((x - torch.log(x.clamp(min=1.0))).clamp(min=0.5)), x - 0.5)
+        for _ in range(8):
+            y = torch.exp(z)
+            z = z - (y + z - x) / (y + 1)
+        return torch.exp(z)
+
+    def _cost(self, R, v):
+        """Per patch, the cost of its mean ratio R but for the term of log E, and y. The centre c of u is taken out of R first."""
+        R = R * torch.exp(-self.c)
+        y = self._best(R, self.W, v)
+        u = y - self.W * v
+        return y / v + self.W * u + u * u / (2 * v) + 0.5 * torch.log1p(y), y
+
+    def fit_s(self, pairs, s=None, lo=0.02, hi=3.0, by=None, spread=0.7):
+        """Sets the patches' shares of sound at these pairs [(A, E)] and s (nepers of power; None: the likeliest, by golden section on its logarithm).
+        by [nb]: a group per patch (its filter): then every group has its own s, the likeliest under a normal prior on log s around the whole's, sd `spread` (a guess, a
+        factor of two: it matters only to groups with few sounding patches)."""
+        q = self.share(pairs) ** 2
+        R = [self._read(A[self.ix].double(), E[self.ix].double())[0] for A, E in pairs]
+        var = lambda s: (s * s * q + self.t2).clamp(min=1e-9)
+        if s is None:
+            f = lambda l: sum(float(self._cost(r, var(math.exp(l)))[0].sum()) for r in R)
+            a, b, g = math.log(lo), math.log(hi), (math.sqrt(5) - 1) / 2
+            c, d = b - g * (b - a), a + g * (b - a)
+            fc, fd = f(c), f(d)
+            while b - a > 0.01:
+                if fc < fd:
+                    b, d, fd = d, c, fc
+                    c = b - g * (b - a)
+                    fc = f(c)
+                else:
+                    a, c, fc = c, d, fd
+                    d = a + g * (b - a)
+                    fd = f(d)
+            s = math.exp(0.5 * (a + b))
+        self.s, self.q, self.v = s, q, var(s)
+        if by is not None:
+            ls, n = torch.linspace(math.log(s) - 2.4, math.log(s) + 2.4, 33, dtype=F64, device=q.device), int(by.max()) + 1
+            c = torch.stack([torch.zeros(n, dtype=F64, device=q.device).index_add_(0, by, sum(self._cost(r, var(math.exp(l)))[0] for r in R)) for l in ls.tolist()])
+            self.sb = torch.exp(ls[(c + (0.5 * ((ls - math.log(s)) / spread) ** 2)[:, None]).argmin(0)])[by]
+            self.v = var(self.sb)
+        # what the sounding patches still say about their level, as a share of what the old cost takes them to say
+        self.kept = float((q * self.W / (1 + self.W * self.v)).sum() / (q * self.W).sum())
+        return s
+
+    def _best_log(self, a):
+        """The term of log E at E = the recording: a constant of the model."""
+        return self._sum(self.w * torch.log(a))
+
+    def errors(self, A, E):
+        """[nb] every patch's likeliest u against its centre (nepers; the recording over the model)."""
+        R = self._read(A[self.ix].double(), E[self.ix].double())[0] * torch.exp(-self.c)
+        return self._best(R, self.W, self.v) - self.W * self.v
+
+    def cost(self, A, E, grad=True, per_patch=False):
+        """(the cost, a float, or [nb] per patch; its gradient by E [n], or None)."""
+        a, e = A[self.ix].double(), E[self.ix].double()
+        R, le = self._read(a, e)
+        c, y = self._cost(R, self.v)
+        c = c + le - self._best_log(a) - self.W
+        tot = c if per_patch else float(c.sum())
+        if not grad:
+            return tot, None
+        k = (y / (self.v * R) + 0.5 * y / (R * (1 + y) ** 2)) / self.W                      # d cost / d R over the patch's weight (the centre falls out: y is R's): near exp(-u)
+        if self.stat == "sums":
+            g = (self.W / self._sum(self.w * e) * (1 - R * k))[self.b]
+        else:
+            g = (1 - k[self.b] * a / e) / e
+        out = torch.zeros(self.n0, dtype=F32, device=A.device)
+        out[self.ix] = (self.w * g).float()
+        return tot, out
+
+
+class Repeating(Tolerant):
+    """Tolerant, with the part of the model's error that repeats learnt in place of tolerated (runs/spec_notes/loud_repeat): the expected level of a place (a filter, a stretch
+    of time, a strike's velocity) is E exp(share x f), and f has a normal prior: a part the same for all velocities (sd sc) and one that moves with velocity (sd sv,
+    correlation exp(-steps / lv)), both correlated over the stretches (exp(-|doublings| / lt)); filters on their own. What is left, per strike, is Tolerant's error (sr).
+    joint() gives the cost with f at its best for these levels, so its gradient by the levels is the whole one; fit_prior() sets the five numbers by the evidence.
+
+    Chance is counted as a tone in noise has it: a patch's readings scatter by (1 - share^2) / W, not 1 / W. Tolerant can do without (a patch's own bias is small beside s); here all
+    strikes share f and would agree on the bias (planted notes 2 dB off: runs/spec_notes/loud_learnt_known).
+
+    place(): row [nb] every patch's filter, col [nb] its column; vel, pos [ncol] the columns' velocity step and place in time (doublings); columns without a patch are
+    predicted from the others."""
+    NAMES, LOW, HIGH = ("sc", "sv", "lv", "lt", "sr"), (0.02, 0.02, 0.1, 0.3, 0.02), (3.0, 3.0, 30.0, 30.0, 3.0)
+
+    def place(self, row, col, vel, pos, nrow):
+        dev = self.w.device
+        self.at, self.shape = row * len(vel) + col, (nrow, len(vel))
+        v, p = (torch.as_tensor(x, dtype=F64, device=dev) for x in (vel, pos))
+        self.dv, self.dp = (v[:, None] - v[None]).abs(), (p[:, None] - p[None]).abs()
+        self.f = torch.zeros(self.shape, dtype=F64, device=dev)
+        kind = np.unique(np.stack([np.asarray(pos, float)], 1), axis=0, return_inverse=True)[1].reshape(-1)
+        self.spot = row * (int(kind.max()) + 1) + torch.as_tensor(kind, device=dev)[col]                    # the patch's filter and stretch, whatever the strike
+        self.c0, self.p, self.W0 = self.c, None, self.W
+        assert self.stat == "sums"
+
+    def share(self, pairs):
+        """As Tolerant's, but the recording's share is read from all the strikes of a filter and stretch together. Read patch by patch, a patch of noise has a share only when
+        the noise happens to be loud; those patches alone then vote on f, f comes out positive in filters with nothing in them, is carried to the filter's other
+        patches, and the model's level comes down to make room: 1.0-1.2 dB where nothing is wrong (runs/spec_notes/loud_drift). Two standard errors of chance are taken
+        off the pooled level, so that noise alone has no share (two: a guess)."""
+        o = Tolerant.share(self, [(E, E) for _, E in pairs])
+        s = lambda x: torch.zeros(int(self.spot.max()) + 1, dtype=F64, device=x.device).index_add_(0, self.spot, x)
+        a = sum(s(self._sum(self.w * A[self.ix].double())) for A, _ in pairs) / len(pairs)
+        a = a * (1 - 2 / torch.sqrt(s(self.W0) * len(pairs)).clamp(min=2.0))
+        return torch.maximum(o, (1 - s(self.Fl) / a.clamp(min=1e-30))[self.spot].clamp(min=0))
+
+    def _best_log(self, a):
+        return self.W * torch.log(self._sum(self.w * a) / self.W)
+
+    def _grid(self, x):
+        return torch.zeros(self.shape[0] * self.shape[1], dtype=F64, device=x.device).index_add_(0, self.at, x).reshape(self.shape)
+
+    def _kernel(self, p):
+        sc, sv, lv, lt = (math.exp(x) for x in p[:4])
+        return (sc ** 2 + sv ** 2 * torch.exp(-self.dv / lv)) * torch.exp(-self.dp / lt)
+
+    def _solve(self, K, H, b):
+        """((1/K + H)^-1 b, the factor's log determinant of 1 + H^.5 K H^.5) per row."""
+        h = H.sqrt()
+        B = h[:, :, None] * K[None] * h[:, None, :]
+        B.diagonal(dim1=1, dim2=2).add_(1.0)
+        L = torch.linalg.cholesky(B)
+        Kb = b @ K
+        x = torch.cholesky_solve((h * Kb)[:, :, None], L)[:, :, 0]
+        return b - h * x, 2 * torch.log(L.diagonal(dim1=1, dim2=2)).sum(1)
+
+    def fit_prior(self, pairs, p=None, most=200):
+        """The shares of sound, the five numbers (p: their logarithms, given; else by the evidence, the errors taken as normal) and f at these pairs [(A, E)]."""
+        from scipy.optimize import minimize
+        self.q = self.share(pairs).clamp(min=0) ** 2
+        self.ro = self.q.sqrt()
+        self.W = self.W0 / (1 - self.q + 1e-3)
+        low, var = torch.digamma(self.W) - torch.log(self.W), torch.polygamma(1, self.W)                    # of the logarithm of a mean of W readings
+        e = [torch.log(self._read(A[self.ix].double(), E[self.ix].double())[0].clamp(min=1e-30)) - self.c0 - low for A, E in pairs]
+        on = self.q > 0.01
+        lo, hi = np.log(self.LOW), np.log(self.HIGH)
+
+        def parts(p):
+            n = math.exp(2 * p[4]) * self.q + self.t2 + var
+            H = len(e) * self._grid(torch.where(on, self.q / n, 0.0))
+            return n, H
+
+        def ev(p):
+            if (p < lo - 1e-9).any() or (p > hi + 1e-9).any():
+                return 1e15
+            n, H = parts(p)
+            b = self._grid(torch.where(on, self.ro * sum(e) / n, 0.0))
+            K = self._kernel(p)
+            a, ld = self._solve(K, H, b)
+            own = sum(torch.where(on, x * x / n + torch.log(n), 0.0).sum() for x in e)
+            return 0.5 * float(own - (b * (a @ K)).sum() + ld.sum())
+        if p is None:
+            x0 = np.log([0.8, 0.4, 1.5, 3.0, 0.3]) if self.p is None else self.p
+            S = np.clip(np.stack([x0] + [x0 + (0.5 if self.p is None else 0.15) * np.eye(5)[i] * (-1 if x0[i] + 0.5 > hi[i] else 1) for i in range(5)]), lo, hi)
+            r = minimize(ev, S[0], method="Nelder-Mead", options=dict(initial_simplex=S, maxiter=most, xatol=0.02, fatol=0.5))
+            p = np.clip(r.x, lo, hi)
+        self.p, self.K, self.s = np.asarray(p), self._kernel(p), math.exp(p[4])
+        self.v = (self.s ** 2 * self.q + self.t2).clamp(min=1e-9)
+        n, H = parts(self.p)
+        a, _ = self._solve(self.K, H, H)
+        tot = float((self.q * self.W0).sum()) * len(pairs)
+        self.kept = float((H * (1 - a @ self.K)).sum()) / tot                                   # the say on a level common to all the strikes
+        self.say = float((self.q * self.W / (1 + self.W * self.v)).sum() / (self.q * self.W0).sum())    # the say of a strike once f is known
+        return {q: math.exp(x) for q, x in zip(self.NAMES, self.p)}
+
+    def joint(self, pairs, grad=True):
+        """(the cost of these pairs [(A, E)] with f at its best, [the gradient by each E] or None). Leaves f, and the patches' centres at it."""
+        R = [self._read(A[self.ix].double(), E[self.ix].double())[0] for A, E in pairs]
+        f = self.f
+        for _ in range(15):
+            self.c = self.c0 + self.ro * f.reshape(-1)[self.at]
+            G = H = 0.0
+            for r in R:
+                y = self._best(r * torch.exp(-self.c), self.W, self.v)
+                G = G + self.W - y / self.v - 0.5 * y / (1 + y) ** 2
+                H = H + y / (self.v * (1 + y))
+            G, H = self._grid(self.ro * G), self._grid(self.q * H)
+            a, _ = self._solve(self.K, H, H * f - G)
+            new = a @ self.K
+            d, f = float((new - f).abs().max()), new
+            if d < 1e-5:
+                break
+        self.f, self.a = f, a
+        add = self.ro * f.reshape(-1)[self.at]
+        self.c = self.c0 + add
+        tot, out = 0.5 * float((a * f).sum()) + len(pairs) * float((self.W * add).sum()), []
+        for A, E in pairs:
+            c, g = self.cost(A, E, grad)
+            tot += c
+            out.append(g)
+        return tot, out
