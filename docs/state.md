@@ -1,4 +1,4 @@
-# State of the project (2026-12-02; the route now worked on: section 2a, 2026-12-10)
+# State of the project (2026-12-02; the route now worked on: section 2a, 2026-12-10; where it stands and what is weak: sections 2 and 2b, 2026-12-13)
 
 This is the only place the project's status lives. Other docs are records of what was built and measured; when the
 direction or a result changes, it changes here. Labels as elsewhere: run, read, mine, the owner's (quoted).
@@ -55,6 +55,46 @@ recording (the reset of 2026-11-11).
   The player plan had left them until a first player was heard. They are now trained together with each key's own
   strike, in the form `docs/night_spec.md` 3 proposes: the ring of the free strings in the model, and each strike's
   shifts with what the other keys are doing, over every key pair.
+- **Every part is in the model before it is trained on music** (the owner, 2026-12-12, after the first trainings
+  on Pianoteq's music were run without the ring and the keys paid for it): "of course we add everything
+  beforehand". "Cheapest first" (2026-12-11) ranks ways of doing the whole thing ("tables, network, combo"), not
+  parts to leave out. The steps on music, each with its design checked before and its result after, the next only
+  after good results (the owner): another Pianoteq piano in mono, the same in stereo, then MAESTRO.
+- **The test on another piano is piano B's music learnt from piano A's keys** (the owner, 2026-12-13, correcting
+  the agent's "each piano goes through its own single notes first"): "That would mean we can't ever move onto
+  maestro, as it has no single notes"; "because of that the real test is learn B music from A keys. Otherwise we
+  don't show much". MAESTRO's Yamaha has no single notes, so its keys start from Pianoteq's and the music must
+  carry them to the target. The Blüthner trained from its own single notes (2a) shows only that the method
+  repeats on a piano that has them. The starting gap (run 2026-12-13, `runs/spec_music/bluethner_from_steinway`,
+  nothing trained): the Steinway's keys on the Blüthner's ten test windows read 13.75 a cell, 3.08 with one common
+  gain (+17.5 dB), against the Blüthner's own keys 0.580 untrained and 0.522 trained. The recording over the model
+  runs from -11 dB at velocities under 30 to +9 dB over 90, and +11 to +13 dB over 4 kHz: the two pianos differ in
+  level and brightness by velocity, and none of a key's numbers the music can move has a velocity axis (only the
+  network's start change); tuning, the start's bands by velocity and the strikes' times are not the music's either.
+  With corrections set by plain medians on forty training windows, no training (run, same folder, read 3): a shared
+  velocity x band surface 3.64 a cell on the test windows, plus key x band offsets 3.42; about 2.3 of the 3.42 sits
+  at 4-12 kHz in the first 160 ms of loud strikes (the Steinway's keys have 38 partials at 8-12 kHz, the Blüthner's
+  324), the rest, about 1.2, is two to three times the Blüthner's own in every band and time. The fast step stayed
+  within 0.007 a cell of the exact code at those numbers.
+  The training itself has not been run; its design comes first. The owner on the design's form (2026-12-13, in
+  chat, nothing built): compact shared tables are "too optimistic"; a training loop that takes hours of music "we
+  have to do anyway"; the worries about a network carrying the piano's velocity response "might be exaggerated";
+  and of today's network, which gets the key as one number: "We should definitely allow the network to learn non
+  smooth transitions" (between keys).
+  Where it stands at the end of 2026-12-13 (nothing of this designed or built; the agent's reading of the owner's
+  words, for the next session to put to the owner): a training loop that streams hours of music with no store per
+  excerpt; a network with a learnt vector per key in place of velocity-blind tables, with partials that can be
+  added; and the start and the release made by the model in a form the music can teach, in place of replayed
+  recordings (section 2b). The cross-piano read above settled nothing the owner had not already decided, and the
+  owner judged it not worth running ("we're doing things that don't really need doing"): the training's own curve
+  against the known answers (the Blüthner's own keys 0.58 untrained, 0.52 trained) is the check. Not to be done:
+  retraining the Blüthner on the mended timing, a new listening set of it. Stereo waits behind this
+  (`runs/spec_stereo`: the two-channel cost is built and tested, the design is not written).
+- **A training is judged by its sound on unseen music, not by which part produces what** (the owner, 2026-12-12):
+  "In the end of the day, it's about an accurate final sound. So it'd only matter if that forced the synth into a
+  false optimum"; "our loss doesn't care about what model component produces what part of sound, so how would we
+  even solve it your way on anything but Pianoteq?" A part's share of a sound is a reading that may explain a
+  miss, not a mark.
 - **A trained player on held-out pieces, not more upper bounds** (the owner, 2026-12-06; the direction now, not a
   rule): the readings and listening sets made with the recording's help (amplitudes solved from the audio, starts
   with sizes fitted to the recording) show what the machinery could do at best: "who's to say that when we actually
@@ -73,7 +113,10 @@ recording (the reset of 2026-11-11).
   (rung G), and a partner string told from the struck one mainly by the register's path
   (`scratch/pair_collinear/log.txt`, local; one window). Not yet built or checked.
 - **Ruled out**: notes cut out of music, by rule or by weight (MAESTRO's "isolated" notes are not isolated); a
-  Wave2Midi2Wave-class model trained for dozens of GPU hours (the owner; 3).
+  Wave2Midi2Wave-class model trained for dozens of GPU hours (the owner; 3), and with it any neural waveform
+  generator, also for the sound the synth's parts leave out (the owner, 2026-12-12: done in this repo and
+  abandoned; "it requires a huge network and hundreds of hours of training. And then it can't really be real
+  time").
 - **Not ruled out, a fallback**: a key's inner structure is the owner's example of what the music cannot teach, so
   Pianoteq's is kept there (every attempt to build it from polyphonic music stalled, 3 below). It is not a
   prohibition (the owner, 2026-12-05: "I did not rule it out per se"): if the music can teach it, it is learned.
@@ -288,7 +331,9 @@ is the rows `spec_loss/...`, `spec_notes/...` and `pianoteq/route` in `runs/READ
   Because if we take the cheapest approach and see that it does wonderfully, maybe there is no strictly necessary
   reason to move on to the other ones." The candidates, cheapest first (section "how real music is to be
   modelled" below): the per-key numbers as they are; a damper with a position; the loss at a re-strike; tables or
-  a network from zero; the ring. No one of them is preferred beforehand. The order after Pianoteq's music in mono
+  a network from zero; the ring. No one of them is preferred beforehand. (Read wrongly as parts to add one at a
+  time, cheapest first; corrected by the owner 2026-12-12, section 2: the whole model first, the cheapest way of
+  building all of it.) The order after Pianoteq's music in mono
   (the owner agreed): stereo on Pianoteq, then MAESTRO. The design is checked before anything is trained (the
   owner: "training might be wasted, if we don't confirm that what is being trained actually makes sense").
 - **A fault found by that check, mended without training** (2026-12-11; `runs/spec_music/design`, `again`): the
@@ -348,6 +393,207 @@ is the rows `spec_loss/...`, `spec_notes/...` and `pianoteq/route` in `runs/READ
   within 0.25 dB; scatter 2-3 dB rms beyond a take's); against them today's switch is 4.1 dB too loud after a lift
   at the median (4.2-4.4 in the first 150 ms, 5.1 above 1 kHz): the miss is the single note's under a real pedal
   line. Take 2 of the music set is a near copy of take 1 in 7 of the 10 test pieces.
+  Step 1 of the owner's ladder (`runs/spec_music/mended`, run, 2026-12-12). The 4.1 dB above was the read's own
+  doing (only cells loud in the model): on cells loud in either, 0-0.6 s after a lift, the note over the model is
+  +0.9 dB under today's switch, +0.3 under the single notes' law, -2.6 under run A's law (157 notes; a draw reads
+  -0.5): the damper's form is not at fault, the law learnt from the music damps too lightly. Left after a lift:
+  under 250 Hz a sound per note the model lacks (+4.5 dB before the lift, +20 to +24 after), over 4 kHz the note
+  ringing on from 0.15 s; what they are is not yet read. The mended loss (`spec_loss.Tolerant`, sums, one s) in
+  the fast step at the same cost: on every cell the model's own draw -0.06 dB, a planted 2 dB a key +0.08, 4 dB
+  +0.67 (+0.29 over where a cost even in dB goes; cause not found); on the cells the fast step samples the marks
+  are missed (few readings a patch). Run B without the resonance under it: the median place moves 0.00 dB (0.43
+  under the default loss), by weight 1.28 dB beyond a draw (today 1.38). Counted for the whole model: 8,166 pairs
+  of partials within 2 Hz, 847 heard 60 s or more; the ring in energy a step two to four times longer (estimate).
+  Read once more with the floor in the model's strike (the +0.9 / +0.3 / -2.6 above were without it): -0.9 dB
+  under today's switch, -1.3 under the single notes' law, -3.7 under run A's (n 408,301 cells; a draw -0.5);
+  nothing left above 4 kHz; 2-5 dB too loud in the first 150 ms after a lift above 250 Hz. The low sound is not
+  the ring (0.4-0.9 dB between the renders with and without the resonance): a knock's tail from the strike on,
+  29 dB over the floor, that the dampers do not touch. Whole patches sampled (a fifth) meet the loss's marks on
+  the cells the fit reads (draw -0.06, 2 dB +0.08; 4 dB +0.66 for a heard mean of +0.39, the rest being misfit
+  inside patches of several keys).
+- **The whole model, built, not trained** (`pianonn/spec_whole.py`, `runs/spec_music/whole`, run, 2026-12-12; the
+  owner's "everything beforehand"). Every part behind a switch, starting where it changes nothing: the mended
+  loss on whole patches; the sostenuto latch; a factor on a key's old sound at its next press; the ring of the
+  free strings in energy with a strength for each of the 8,166 pairs of partials within 2 Hz (from 0, a prior to
+  the key pair's and the receiving key's) and one width; a level per struck partial by how many matching strings
+  are free; noises by band and time for key-down, pedal-down, soft and sostenuto pedals; the soft pedal per
+  partial; the damper's law free from today's switch; a network (9-16-16-1, output 0, off) that sees a
+  strike-partial at the strike. At its start it reads as today's model (8e-7 of a cell, exact code), gradients
+  hold; a step 12 s on the twenty windows. As built it falls short of the design in two places: no change of a
+  partial's decay by context (level only), and the network acts at the strike only. (The fast step's gradient for
+  the old-sound factor, 65-95 % off in one window, is mended: 2 % off at the start, 13 % with numbers moved.)
+- **The whole model's first training on the Steinway's music: not adopted, step 3 not passed** (`runs/spec_music/whole`,
+  run, 2026-12-12; the network off; neither fit reached its stall: 165 and 171 evaluations, capped by the GPU
+  budget). Ten test windows, exact code, against today's switch on the same render. Without the resonance
+  (W-off): loss 0.5220 -> 0.5057, mended cost 0.0515 -> 0.0477, beyond a draw by weight 1.38 -> 1.11 dB, after a
+  pedal lift 3.07 -> 2.05. With it (W-on): 0.5415 -> 0.5125, 0.0539 -> 0.0496, 1.26 -> 1.12, 3.01 -> 2.35. About
+  three quarters of the training gain carries to unseen windows. What is wrong: "before the strike" gets worse in
+  both (1.24 -> 1.82, 1.17 -> 2.30 dB); the ring gives 58 % of the sound the resonance adds (87 % at 1-4 kHz, 15 %
+  under 250 Hz where it adds most) and the rest is taken by levels, the attack, the key-down noise and the law;
+  the ring grows as large without the resonance (2.1 % of the level) as with it (2.0 %); the ring and the noises
+  were still creeping at the stop. The marks: the loudness mark was set wrongly for W-on (mine: the resonance
+  itself lifts the recording 0.24 dB at the median place; against a draw today's sits 0.21 dB too loud, W-off
+  0.25, W-on 0.27), and the resonance mark hung on how a draw treats the ring's energy. The reads after (run, same
+  log, nothing trained): training's own drift is 0.01-0.03 dB; with the ring drawn as partials a draw reads as
+  today's (0.478) and W-on's excess is 0.034 a cell against today's 0.044 without the resonance, but the ring put
+  back to its start costs W-on only 0.0019 a cell where the resonance costs today's model 0.0195 and the noises
+  put back cost 0.0119: the noises took the resonance, and they are what makes "before the strike" worse (put
+  back: 1.58 -> 0.97, 2.14 -> 1.41 dB). The law carries most of the gain (put back to the softened start: +0.052 /
+  +0.081 a cell). Of what the resonance adds (+3.7 % of the level by weight; it builds from +2.8 % in the 50 ms
+  after a strike to +23 % after 1 s), 93 % lies where a free string's partial has another key's sounding partial
+  within 2 Hz (89 % under 250 Hz), so the pairs stay; why the ring gives only 16 % under 250 Hz is not known.
+  W-off's ring buys nothing by the mended cost. The groundwork (run, same log): Pianoteq's sustain pedal sounds
+  going down and coming up alike (under 125 Hz up to 210 x the floor's level at 40-80 ms), the soft and sostenuto
+  pedals make no sound, and the model had no pedal-up kind; the knock between a key's partials on single notes
+  does not fit one table for all keys x velocity squared (by register +9 to -12 dB, energy as v^2.5-2.7, takes
+  repeat to 0.1 in log); the ring fitted alone from W-off's end reaches the low band only with its ties four
+  times looser (82 % against 30 % of the added sound) and puts in more than the resonance adds elsewhere (120 %,
+  186 %), its width x5.3. Decisions for the next W-off and W-on (mine, the owner away): a pedal-up kind; the knock
+  fitted on single notes against the single-note model first (it is part of a single note's sound, the
+  scaffold); the ring's strengths in log under one free overall strength (keys, key pairs and pairs deviate
+  from it), its width held tighter. The second piano waits.
+  The retraining with those (run, 2026-12-12; W2_off 97 evaluations, W2_on 86, both to their stall; the ten test
+  windows, the exact judge; the pedal tables still started from the pedal moved alone): the knock needed no
+  build, the single-note model already holds it (held-out takes and velocities miss by 0.4 dB at most), so the
+  key-down row is held at 0. Loudness against a draw +0.21 / +0.24 dB (today's +0.21): met. Without the
+  resonance: loss 0.5220 -> 0.5056, beyond a draw by weight 1.38 -> 0.67 dB, after a lift 3.07 -> 1.71, no class
+  worse: met. With it: 0.5415 -> 0.5162, 1.26 -> 0.79, but before the strike 1.17 -> 1.80 (the damper law and
+  the keys' numbers take the resonance): missed. The ring gives 109 % of what the resonance adds but 31 % under
+  250 Hz, costs 0.0029 a cell put back (the mark 0.0098), and is 5.8 % of the level on the render without the
+  resonance: missed; it fits something both renders have. Step 3 still not passed.
+  The pedal noises are now learnt from the music, from zero (the owner, 2026-12-12: "yes, switch pedal noises
+  to from the music, from zero"; my decision to start them from the pedal moved alone was dropped: MAESTRO has
+  no pedal moved alone, and no run has shown that the music cannot teach a pedal noise); the pedal moved alone
+  is only the answer the learnt tables are compared against. No prior on those rows beyond non-negative (mine:
+  a prior towards nothing cannot bite on what soaked, worth 0.00005 a cell, without forbidding the true table,
+  worth 0.0012). W3_off with that (run; 132 evaluations to its stall; without the resonance): on the test
+  windows it reads as W2_off (loss 0.5057 against 0.5056, beyond a draw 0.72 against 0.67, before the strike
+  1.37 against 1.24, re-strikes 0.73 against 0.62, after a lift 1.71 both), but the learnt rows are not the
+  pedal's sound: a quarter of the pedal-alone fit where that is loud (0.13-0.42 of it in the first 0.3 s under
+  125 Hz, 0.5-1.1 at 0.6-2.6 s), and the fit put in their place costs more (+0.000047 a cell in training).
+  What the ring fits on the render without the resonance (W2_off, 5.8 % of the level): a few pairs (12 hold
+  59 %), fifths 49 % and octaves 44 %, partials of two keys within 0.02-0.4 Hz, most into key 53; put back it
+  costs 0.0011 a cell; what it is, not checked (a guess: coinciding partials of keys struck together adding in
+  step where the model adds energies, or a coupling in Pianoteq apart from its resonance). Why the ring gives
+  31 % under 250 Hz with the resonance: not its form (a low pair delivers 0.60 of its sources' energy per unit
+  strength, 0.39 at 250-1000 Hz); the lighter damper law and slower decays took the low band first (the
+  recording over W2_on with the ring put back +0.08 dB there, today's +0.61). W-on not run again.
+  Step 3's marks restated (the owner's yes, 2026-12-12; section 2): on the ten test windows, (1) the median
+  place against a draw no more than 0.1 dB louder than today's +0.21; (2) the loss and the mended cost under
+  today's, dB beyond a draw lower over all, no class worse than today's by over 0.1 dB. The ring's share of the
+  resonance is a reading, no longer a mark. By these: W2_off passes; W3_off (pedal rows from zero) and W2_on
+  miss on one class, before the strike (1.24 -> 1.37; 1.17 -> 1.80). Its cause in W2_on, read by putting one
+  group back to W2_off's values (run): the attack's level and the damper law together, neither alone (att
+  1.54, the law 1.60, both 1.34; the model over the recording there +0.34 -> +0.15 / +0.06 / -0.15 dB; the law
+  put back costs the loss 0.0091 a cell); decays, damper factors and levels nothing; 0.17 dB of the 0.63 not in
+  these groups. W3_off's 0.13 is not the pedal rows (W2_off's put in: still 1.37); cause not found.
+  Next (the owner, 2026-12-12): the network built properly (as built it acts at the strike only; the design
+  agreed in chat: no sound of its own, it sets through time each struck partial's starting level, decay and the
+  damper's bite and each ringing partial's intake and decay, from the note, the pedals, the damper and the
+  other strings; on top of the tables), and a two-note render to tell what the ring fills without the
+  resonance. The aim for its training: "a 'decent' state - ie showing it actually trains and the error drops
+  noticeablly leaving nothing egregious. Then we actually give it a listen."
+  The two-note render (run, CPU; four pairs at velocity 70, struck together, the resonance at 0; an alone
+  render repeats bit for bit, a control pair with nothing coinciding adds to 0.02 dB): keys 41 & 53 and 79 & 48
+  are the two notes' waveforms adding in step (the two-note render is their sample-by-sample sum to 0.2 dB; over
+  the model's sum of energies up to +1.7 dB in the first 0.5 s); 60 & 53 and 72 & 53 show a coupling in
+  Pianoteq with the resonance at 0 (+1.2 to +1.4 dB in the first 0.5 s, -2.0 to -2.3 at 2-6 s at the coinciding
+  partials). Their shares of the ring's 5.8 % in music: not read.
+  The network, built and checked, not trained (`runs/spec_music/net`, run): two networks behind switches, `net`
+  (18 -> 32 -> 32 -> 3: a struck partial's starting level, a factor on its decay, a factor on the damper's clock,
+  on a 40 ms grid) and `rnet` (6 -> 32 -> 32 -> 2: a ringing partial's intake and decay), 3,109 numbers; inputs
+  made once a window from the MIDI and the scaffold. At its start the model reads as today's (8.7e-7 of a cell
+  at most); gradients within 0.1 % (the damper factor 0.5-2.5 %); the fast step's move off the exact code's by
+  0.07-0.12 of the move (today's `dec` 0.155); an evaluation 27.3 s against 16.0; 265 tests pass. Not reached:
+  a partial the exact code has stopped carrying.
+  Its first training, N_on (run; the render with the resonance, the setup of W2_on with the pedal rows from 0;
+  stopped at its budget of 150 evaluations, 78 GPU-min, not stalled: the last 10 evaluations gained 3.5e-5 a
+  cell against the stall rule's 1e-5). On the ten test windows, exact judge, today's / W2_on / N_on: the loss
+  0.5415 / 0.5162 / 0.5114, the mended cost 0.05385 / 0.05038 / 0.04932, dB beyond a draw 1.26 / 0.79 / 0.73;
+  before the strike 1.17 / 1.80 / 1.60 (the one class worse than today's), held pedal up 1.28 / 0.72 / 0.82,
+  held pedal down 1.17 / 0.70 / 0.41, re-strike 1.19 / 0.77 / 0.78, after the key-up 1.06 / 0.71 / 0.79, after a
+  lift 3.01 / 2.02 / 1.64; loudness against a draw +0.23 dB (W2_on +0.24). Training loss 0.5508 -> 0.5102, 74 %
+  of the gain over today's carried to test (W2_on 79 %); of the network's own gain over W2_on (0.0085 a cell in
+  training) 0.0048 carried. Each network put back to its start: `net` +0.0029 a cell, `rnet` +0.0091. The decay
+  factor is within reach of its lower bound (6-7 x slower) at 9.5 % of points, the damper factor at 5 %; the
+  ring's intake is raised everywhere (x 1.08-1.45). Partials louder than the floor where the exact code stops
+  carrying them: 0.2 % (1.1 % by power) of the 38 % that could be read. 265 tests pass.
+  The render to audio and the first listening set (run; `runs/spec_music/listen`, scripts in `scratch/listen`,
+  files in `samples/net_listen`): the struck notes through `LawWindow.draw` (one member per strike, one seed for
+  every player, mono), the ring as one tone per ringing partial with a random phase, the noises as band noise.
+  The ring's and the noises' waves first read about 2 dB over the energies the model adds, and in the set as
+  sent each band was scaled to the model's. Found after (run): the ring was a fault of the check (the model's
+  ring read without `rnet` against a wave rendered with it; read with it the wave is +0.2 dB over the model's),
+  so the judge's draws were right, the re-judge "with the ring corrected" is void, and the set as sent has N_on's
+  ring 1.4-4.3 dB too quiet by band (a corrected set, `samples/net_listen2`, is being made). The noises were a
+  fault of the model's unit (`Whole.levels` took the floor at each filter's first cell, half a window, 3.01 dB
+  low in the narrow filters), mended in `spec_whole.noise_weights` (known answers within 0.2 dB after; trained
+  noise tables read about 3 dB louder in the narrow filters than when they were trained). Open: the notes' draw
+  sits under its expected levels in summed energy (window 8, three seeds: today's -0.12 dB, N_on -0.28). The
+  noises are 40-55 dB under the notes; the ring is 13-15 dB under them over an excerpt but over them in quiet
+  pedalled moments (window 0, 2.5-3.5 s), where the model with the ring is nearer the recording than the notes
+  alone (-1.3 against -2.0 dB): right in energy, pure tones in form. The set: four test windows of 30 s (0 and 3
+  little pedal work, 6 and 8 much), the recording open, one blind pair each (today's against N_on, order
+  balanced), W2_on and N_on's notes alone apart; one gain per excerpt; no version over the recording by more
+  than 2.2 dB in any band around the strikes (a planted 9 dB hiss reads +8.8).
+  The owner on that set (2026-12-12): "they are different. But I have to say, the differences are not huge ...
+  1 - there difference between recording and both renders is small; 2 - nn is a bit closer to recording but not
+  by much. But we're reaching limits of my non-professional hearing on pianoteq. But it sounds nice"; "to my
+  ears so far nothing is wrong".
+  Next (the owner, 2026-12-12, "rough plan"): "1. Fix anything wrong/ missing in NN and tables. 2. Do different
+  pianoteq instrument 3. Do stereo 4. Do maestro". Known wrong or missing at that point: before the strike worse
+  than today's; the ring's and noises' 2 dB; the notes' draw under its expectation; the decay factor at its
+  bound at 9.5 % of points; 56 % of the network's own gain carried; the ring has no waveform of its own.
+  The corrected set (run, `samples/net_listen2`, checked 2026-12-12): N_on's ring unscaled (4-9 dB over the first
+  set's under 250 Hz, -2 to +5 dB above; the whole files 0.02-0.10 dB louder), the noises in the mended unit, the
+  letters swapped; the ring's wave reads +0.2 to +0.7 dB over the model's by window (by band -1.2 to +1.7, open);
+  no file over the recording by 3 dB in any band (the planted hiss +8.8); 266 tests pass.
+  Read on N_on (run, `runs/spec_music/net/log.txt`): the networks' damper inputs were made from the law's hard
+  starting step, not from the trained law, so they could not see part pedal (where the bound points that carry
+  power sit); `net`'s own gain carries 45 % to the test windows, `rnet`'s whole. The retraining N2_on (inputs
+  from the law, `_free` with a gradient, every 10th checkpoint kept) spent its 150 evaluations in one round, so
+  the inputs were made from the law only after the last one and the mend was not exercised: test loss on the fast
+  step 0.5105 against N_on's 0.5090, flat from evaluation 70. Continued as N2b_on with the inputs made again
+  every 25 evaluations (run; stalled after 73): on the ten test windows the loss is N_on's (0.5100 against 0.5102;
+  today's 0.5415, the tables alone 0.5153), so the inputs did not matter to the loss; the spread beyond a draw is
+  smaller (0.62 against 0.74 dB, every held and re-strike class), no damper factor at its bound (5.0 % before);
+  after a pedal lift 1.61 dB (1.66); loudness against a draw +0.17 dB (today's -0.03): the mark of 0.1 dB missed,
+  as by N_on (+0.24). `net`'s own gain carries 35 % to the test windows (N_on 34 % on the same windows): more
+  evaluations on twenty windows buy training loss, not test loss; more windows are next (the Blüthner's run has
+  forty).
+- **The second piano is the Blüthner** (run, 2026-12-12): the Bechstein DG is not in this Pianoteq 6.7 (the owner:
+  "if not avaialbe then Blüthner"). Rendered with the Steinway's recording settings: single notes
+  `data/pianoteq/bluethner_dry` (the Steinway's plan, 4,908 strikes; 86 at velocity 10 silent, its own softest
+  touch) and the 93 pieces `data/pianoteq/bluethner_dry_music` (6 dB lower, gain 0.25, in its `GAIN.txt`).
+  Its scaffold (`runs/spec_notes/bluethner/scaffold`, built on the CPU with the Steinway's steps) against a take
+  it has not seen (88 keys, median |dB| before the strike / 0-40 ms / 40-600 ms / 0.6-6 s / after the key-up):
+  0.49 / 0.33 / 0.27 / 0.29 / 0.39 at the fitted velocities, two takes against each other 0.51 / 0.25 / 0.26 /
+  0.31 / 0.37. At velocities never seen (50, 90) it misses: 0.80 / 1.29 / 0.61 / 0.53 / 0.43, v50 +3.75 dB at
+  0-40 ms: the Blüthner's hammer jumps between v30 and v40 (contact 11-22 ms to 6-7 ms to 1.3-2.3 ms at v50, the
+  level +17 dB) and an unseen velocity's hammer is interpolated across it. Mended (run, `runs/spec_notes/bluethner/scaffold_m`): between the table's
+  velocities the level, the start's energy and the hammer's time follow a monotone cubic through the table (per
+  instrument; the Steinway unchanged): v50 at 0-40 ms +3.75 -> +0.28 dB, v90 +0.93 -> -0.11, the fitted
+  velocities unchanged. Open: v50 at 40-600 ms -0.44 dB, the soft end's onsets (v20 -1.37, v30 -2.01 dB), the
+  bass after the key-up, v90's knock share. Its music (run 2026-12-13, `runs/spec_music/bluethner`, BL_on:
+  the whole model as on the Steinway, forty training windows, 150 evaluations, stopped at the budget with the
+  test loss still falling): on ten unseen windows the loss 0.5797 -> 0.5223 a cell (the Steinway's gain 0.030),
+  beyond a draw 1.17 -> 0.62 dB, no class worse, loudness against a draw +0.20 dB (untrained -0.04); `net`'s
+  own gain carries 37 % (the Steinway's twenty windows 35 %). A first build read the Steinway's takes
+  (`PIANONN_TAKES` unset) and was thrown away; `set_scaffold` now checks the takes' folder. Listening set
+  `samples/bluethner_listen` (not yet heard); 282 tests pass. This run started from the Blüthner's own single
+  notes, which MAESTRO will not have: the test that counts (section 2) is its music from the Steinway's keys.
+  Heard by the owner in the set's quiet excerpt (velocities 24-51), most in the trained model: "almost like a
+  double attack ... that hollow noise followed by the actual onset". Found (run, `runs/spec_notes/bluethner/log.txt`,
+  THE DOUBLE ATTACK): on the damped keys the single-note model times a strike by a quiet precursor, not the real
+  onset (35-45 ms later at v10-30), with one hammer-to-modes gap per key stuck at its 20 ms search limit on all 68
+  damped keys; the start then holds the modes' negative, which fails once levels move (training) or a member
+  comes from another velocity: onsets 10-42 ms off both ways between v25 and v55. The Steinway: within a few ms.
+  A mend was made (strikes timed by the real onset, per velocity: `"timing": "onset"` in instrument.json, off by
+  default, both pianos bit-identical without it; on single notes the leak before the onset +11.7 -> +2.1 dB,
+  members within 1-3 ms from 8-16, still failing at v33-36) and is NOT adopted (the owner, 2026-12-13: "your
+  'mend' is a bandaid so does not matter"): the start is a replayed recorded snippet, as the release is, and
+  neither can carry to another piano ("how do we expect that and the start to transfer between pianos then").
+  Replacing them with something the model generates and the music can teach is an open design question.
 - **How real music is to be modelled** (agreed in chat 2026-12-10, nothing built). Every cell needs an expected level
   and how sure the model is. Three layers: what makes sound (each strike, the ring of open strings, pedal, damper and
   key noises, the noise floor: their levels add, notes meeting at random phase, `docs/interactions.md` 2); what
@@ -378,6 +624,75 @@ is the rows `spec_loss/...`, `spec_notes/...` and `pianoteq/route` in `runs/READ
   two channels (`pianonn/room.py`, `pianonn/stereo.py`). The engine's networks gained 0.006 and 0.010 on held-out
   music; that was 30 minutes on a model far from the piano under a median-seeking loss, so it does not say what a
   network learns on this base (the owner: "that model didn't learn anything in general").
+
+## 2b. Weak constructions (written 2026-12-13, with the owner's approval)
+
+Why this list: the owner heard a double attack in the Blüthner's set and its cause was a construction that only
+works at the numbers it was measured at; the owner then asked whether there are more ("relying on canceling things
+out and playing some pre-recorded sound is crazy"). Sources: an outside agent's read-only audit (2026-12-13; its
+scripts in `scratch/audit_fragile/`; counts marked "audit" are its own runs, not run again), the logs under `runs/`,
+and the reads of that day. Nothing here is fixed unless it says so. The items are questions for the next design
+(the owner on the one mend made: "a bandaid"), not a queue of mends.
+
+**Recorded sound replayed** (cannot come from a piano without single notes; "how do we expect that and the start to
+transfer between pianos then", the owner):
+- The start of every note: the takes' mean less the modes, 1.5 s, per key and table velocity, replayed; the music
+  can only scale its 7 octave bands per key (`att`). It carries the first milliseconds alone (audit: on the
+  Steinway the modes begin over 5 ms after the level's onset in 383 of 1056 key x velocity cells) and whatever the
+  bank lacks. `pianonn/spec_model.py` (Repeat: st, st_m; START_S).
+- A strike is one whole recorded take ("member"): its own amplitudes and its own start; between table velocities
+  the neighbours' takes, their modes rescaled per partial and their starts per band, apart. Repeated notes replay
+  the same three takes. `spec_model.py` (Repeat.members), `spec_piece.py` (draw).
+- The key-up's sound: the take less the fitted damper laws, from velocity 40 at two short holds and the 6 s notes;
+  training moves the law, the residual stays; a second part grows with the start's energy, its factor 9-23 at v127
+  extrapolated from three velocities (audit). `scripts/spec_damp.py`, `spec_model.py` (Damper.wave, `_off2`).
+- The pedal's landings reuse the key-up's waveforms, summed in step. `pianonn/spec_damper.py` (Lands).
+- The soft pedal: recorded soft takes at three velocities, one or two a key, held outside them. `spec_model.py`.
+
+**Parts that must cancel or add up exactly:**
+- Under the default timing the modes set in a fixed distance after a 1e-6 energy point and the start holds their
+  negative until the string's real onset. It fails when levels move (training) or a member comes from another
+  velocity: the Blüthner's double attack (68 damped keys at the 20 ms search limit; onsets 10-42 ms off between
+  v25 and v55). The Steinway has it mildly (audit: 89 cells on 19 keys with the modes over 2 ms early, worst
+  13.5 ms). The mend (`"timing": "onset"`) is in the code, off, not adopted.
+
+**Heard but not judged by the loss:**
+- A listening file is made by recipes the loss never scores: one member per strike, the ring as tones at random
+  phase at the model's energies, the noises as octave-band white noise, a white floor matched by hand
+  (`scratch/bl/render.py`, `scratch/listen/writeset.py`). Known: the draw 0.12-0.28 dB under its expected level,
+  the ring's wave 0.2-0.7 dB over.
+- The loss sees no phase and no shape inside a window: 16-40 ms at 100-150 Hz in its shortest looks, 1-3 ms over
+  4 kHz (`pianonn/spec_loss.py`). An attack's low-frequency shape is free.
+- The loss charges a model that is too quiet far more than one too loud: same-piano trainings settle 0.17-0.24 dB
+  loud; one gain fitted alone across pianos went to +17.5 dB, 14 dB too loud at the median place.
+
+**Limits that fitted numbers sit at, unrecorded** (the 20 ms limit above was found by ear):
+- At most 8 modes a partial: 2335 of 3363 Steinway partials are at it (audit). `pianonn/spec_fast.py` (KM).
+- The bank's highest mode: median 7.5 kHz on the Steinway (56 of 88 keys under 8 kHz), 9.4 kHz on the Blüthner;
+  38 against 324 partials at 8-12 kHz. A level cannot raise a partial that is not there; partials cannot be added.
+- The takes' alignment lag capped at 0.6-3 ms: the Blüthner's v40 at the cap on 30 of 88 keys (audit).
+  `scripts/spec_table.py`. Members' gains searched within +-2: at the edge in 2.8 % (Steinway) and 9.1 %
+  (Blüthner) of cases (audit, 8 keys each). `spec_model.py` (`_gains`).
+- Strike times in music searched within +-20 ms under a 5 ms prior. `pianonn/spec_times.py`.
+- In training: `lvl` within +-17 dB; 50-63 % of the trained noise rows exactly at 0 (audit); the networks' outputs
+  near their bounds on 5-10 % of points in N_on; a gain grid that ended at its edge until widened by hand.
+
+**Valid only near the model it starts from:**
+- The fast step drops every part under 3e-3 of the window's level at the starting numbers, carries modes by their
+  audibility at the starting amplitudes, and keeps about 1.1 GB a window on disk and in memory. Tied to the exact
+  code at the start (0.012) and at one set of moved numbers (0.007); not tested for moves of 20 dB over many
+  cells. `pianonn/spec_gains.py` (Kept), `spec_piece.py`.
+- The ring's pairs are partials within 2 Hz in the starting piano's frequencies. `pianonn/spec_whole.py`.
+- The networks get the key as one number, so their output must vary smoothly from key to key (the owner: "We
+  should definitely allow the network to learn non smooth transitions"), and a partial only by its frequency.
+- None of a key's own numbers that the music moves has a velocity axis (section 2).
+
+**The Steinway's constants and defaults used for any piano:**
+- OFF_SLIDE and OFF_GAIN (read on two Steinway keys), NEIGHBOUR, REACH, SOFT_PLAIN, the knock's constants, the
+  -74 dBFS floor that decides what is carried, the soft takes' velocities and the releases' holds. `spec_model.py`.
+- Defaults that can mix instruments without a word: the takes' folder falls back to the Steinway's
+  (`PIANONN_TAKES`; it happened on 2026-12-12 and cost a 94 GB store; `set_scaffold` now checks it where the
+  scaffold names its takes), LAST_DAMPER without an instrument.json, a default scaffold in the scripts.
 
 ## 3. What holds
 
@@ -448,7 +763,8 @@ is the rows `spec_loss/...`, `spec_notes/...` and `pianoteq/route` in `runs/READ
   freely (wide tracking pays for wrong or missing modes, `docs/grown_synth.md` 8); how components for context enter
   and are kept. Drafts: `docs/grown_training_spec_v2.md` at 8dffca3 (its A4 and order assume per-key structure from
   music: superseded).
-- **The player's attack**: a residual cut from single takes (14.3) or something learned.
+- **The player's attack**: a residual cut from single takes (14.3) or something learned. As of 2026-12-13 the
+  owner's view is that a replayed residual is not acceptable, for the attack or the release (section 2b).
 - **Context itself**: `docs/interactions.md` 5.
 - **MAESTRO**: when; the hall's ratio; the timing scatter's cost to a predictor.
 

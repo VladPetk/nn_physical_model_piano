@@ -160,6 +160,8 @@ class Kept:
     def __init__(self, rows, tab, F, E_, engine, cells, E0, every=None):
         """every: the window's LawWindow with together on (its members in the rows' order): from the onset on, every number."""
         w, self.every = every, every is not None
+        self.whole = getattr(w, "wparts", None) if self.every else None                      # (2026-12-12) spec_whole's parts, on the kept cells
+        self.wcells = cells.clone()
         self.extra = 2 * sm.NB + 1 if self.every else EXTRA
         self.tab, self.dev, self.T = tab, tab.dev, rows.T
         dev, T = self.dev, lambda x, t=torch.int64: torch.as_tensor(np.asarray(x), dtype=t, device=tab.dev)
@@ -286,7 +288,11 @@ class Kept:
             tb = self.c_t[s]
             if self.every:                                                                # let go, a filter hears what was a sd of its window before
                 tb = torch.where(tb > up, torch.clamp(tb - self.st[q].long(), min=up), tb)
-            hit = (B[:, :, (tb - first) // 600].permute(2, 0, 1) * torch.exp(-e ** 2) * (e.abs() < 4.0)).sum(2) > self.eta[s][:, None]
+            thr = self.eta[s][:, None]
+            if self.whole is not None and "hammer" in self.whole.parts:                   # a struck-again strike's partials kept from its key's next press to 1 s after it, where far quieter
+                pr = int(self.whole.press[i])
+                thr = torch.where(((self.c_t[s] >= pr) & (self.c_t[s] < pr + SR))[:, None], thr * 1e-3, thr)
+            hit = (B[:, :, (tb - first) // 600].permute(2, 0, 1) * torch.exp(-e ** 2) * (e.abs() < 4.0)).sum(2) > thr
             h = torch.nonzero(hit)
             parts.append(torch.stack([s[h[:, 0]], h[:, 1]]))
         parts = torch.cat(parts, 1)
@@ -378,6 +384,12 @@ class Kept:
         uq, n = torch.unique_consecutive(cell, return_counts=True)
         begin = torch.cumsum(n, 0) - n
         node = self._nodes(up, last, first, on) if self.every else self._nodes(up, last)
+        if self.every and getattr(self.whole, "has_grid", False):                        # (2026-12-12) spec_whole's context network: its grid's points are nodes
+            from .spec_whole import GRID
+            node = np.unique(np.concatenate([node, on + GRID * np.arange(max(-(-(first - on) // GRID), 0), (last - on) // GRID + 1)]))
+        if self.whole is not None and "hammer" in self.whole.parts and first < int(self.whole.press[i]) < last:   # a step at the key's next press
+            from .spec_whole import RAMP
+            node = np.unique(np.concatenate([node, int(self.whole.press[i]) + np.array([0, RAMP // 2, RAMP])]))
         nt = T(node, F64)
         e = torch.clamp(torch.searchsorted(nt, self.c_t[uq].double(), right=True) - 1, 0, len(node) - 2)
         fr = torch.clamp((self.c_t[uq] - nt[e]) / (nt[e + 1] - nt[e]), 0, 1).to(F32)
@@ -390,7 +402,7 @@ class Kept:
                 M = torch.einsum("j,jcp->cp", w, (y[..., ia] * y[..., ib].conj()).real) * torch.where(ia == ib, 1.0, 2.0)
                 out.setdefault(m, []).append((uq[s].int(), e[s].int(), fr[s], (comp[h] + self.nrow).int(), M))
         land = [on + t for t in again[1::2][:3]] + [1 << 40] * 3
-        self.S.append(dict(P=P, row0=self.nrow, node=node, on=on, up=up, key=k, p0=p0, lay=lay, mean=mean, logp=torch.log(pw + 1e-300).cpu().numpy(), rate=rt.cpu().numpy(), press=c["press"][i],
+        self.S.append(dict(si=i, P=P, row0=self.nrow, node=node, on=on, up=up, key=k, p0=p0, lay=lay, mean=mean, logp=torch.log(pw + 1e-300).cpu().numpy(), rate=rt.cpu().numpy(), press=c["press"][i],
                            land=land[:3], oa=on + end, lifted=float(on + end > up), Cref=ref(nt)[0].cpu().numpy(),
                            **(dict(beats=_beats(Ap, w, f, rt, (nt - on), ref(nt)[0], ok), tilt=(tab.tilt[m0:m0 + K][mi] * ok).cpu().numpy(), soft=sp.softens(tab, k, self.rows.S.vel[i], self.rows.S.soft[i])) if self.every else {})))
         self.nrow += P + self.extra
@@ -509,6 +521,21 @@ class Kept:
                     me[q, :s["P"]] = s["mean"][:s["P"]]
                 g.mean = T(me, F32)
                 g.pi, g.ki, g.tl, g.so, g.sb = T(pi), T(col("key")), T(2 * tl, F32), T(so, F32), T(sb, F32)
+                if self.whole is not None:
+                    wh = self.whole
+                    spi = np.full((m, P), wh.nsp)
+                    for q, s in enumerate(S[i:j]):
+                        spi[q, :s["P"]] = wh.sp_off[s["si"]] + np.arange(s["P"])
+                    g.si, g.spi = T(col("si")), T(spi)
+                    if getattr(wh, "has_grid", False):                                  # the context network: each row's grid (spec_whole.flows' rows), the nodes' cells
+                        from .spec_whole import GRID
+                        on_ = col("on").astype(np.int64)
+                        kg = int(min(wh.KM, max(np.ceil((t.max(1) - on_) / GRID).max(), 0)))
+                        lr = np.full((m, P), wh.nl)
+                        for q, s in enumerate(S[i:j]):
+                            lr[q, :s["P"]] = wh.lrow[wh.sp_off[s["si"]] + np.arange(s["P"])]
+                        g.tk, g.lrow = T(on_[:, None] + GRID * np.arange(kg + 1)[None], F64), T(lr)
+                        g.nk = T(np.clip(np.floor(np.maximum(t - on_[:, None], 0) / GRID), 0, kg).astype(np.int64))
                 D = np.zeros((m, P, km, n), np.float32)
                 for q, s in enumerate(S[i:j]):
                     v_ = s["beats"]
@@ -532,20 +559,41 @@ class Kept:
     def _gains(self, g, x, law):
         """[flat] the log gains of a group of strikes at their nodes."""
         c, ci, te = law
-        C, w = sd._clock(x, law, g.row, g.t, g.up, g.press, g.land)
+        P = g.row.shape[1] - 1
+        nf = self.whole.flows(x) if self.every and getattr(self, "whole", None) is not None and hasattr(g, "tk") else None
+        C, w = sd._clock(x, law, g.row, g.t if nf is None else torch.cat([g.t, g.tk], 1), g.up, g.press, g.land)
+        if nf is not None:                                                                   # (2026-12-12) spec_whole's context network: the own time and the clock are its
+            from .spec_whole import grid, at as net_at
+            n, k1 = g.t.shape[1], g.tk.shape[1]
+            Cg, C, w = C[:, :P, n:], C[..., :n], w[..., :n]
+            PHI, PSI = (nf[q][:, :k1][g.lrow].reshape(-1, k1) for q in ("PHI", "PSI"))
+            Cg = Cg.reshape(-1, k1)
+            SE, CE, sk = grid(PHI, PSI, Cg)
+            L = torch.arange(len(PHI), device=self.dev).reshape(-1, P)
+            own, Cp = net_at(L, g.nk, g.v[:, None] - C[:, :P], C[:, :P], SE, CE, PHI, PSI, sk, Cg)
+            C = torch.cat([Cp, C[:, P:]], 1)
+        else:
+            own = g.v[:, None] - C[:, :P] if self.every else None
         kn = self.tab.kn
         y = _curve(g.lay, kn, (C + w).to(F32))
         if x["travel"].requires_grad or float(x["travel"]) != 0:
             y = y - _curve(g.lay, kn, w.to(F32))
-        P = g.row.shape[1] - 1
         if self.every:
             f = lambda q: torch.cat([x[q], x[q].new_zeros(1)])[g.pi].to(F32)
             sft, att = x["sft"][g.ki].to(F32)[:, None], x["att"][g.ki].to(F32)
-            a = g.lp[..., None] + (g.tl * f("shp")[..., None])[..., None] - (g.rt * torch.exp(f("dec"))[..., None])[..., None] * (g.v[:, None] - C[:, :P]).to(F32)[:, :, None]
-            d = (g.tl * f("shp")[..., None])[..., None] - g.rt[..., None] * (torch.exp(f("dec"))[..., None, None] * (g.v[:, None] - C[:, :P]).to(F32)[:, :, None] - (g.v - g.cr).to(F32)[:, None, None])
+            a = g.lp[..., None] + (g.tl * f("shp")[..., None])[..., None] - (g.rt * torch.exp(f("dec"))[..., None])[..., None] * own.to(F32)[:, :, None]
+            d = (g.tl * f("shp")[..., None])[..., None] - g.rt[..., None] * (torch.exp(f("dec"))[..., None, None] * own.to(F32)[:, :, None] - (g.v - g.cr).to(F32)[:, None, None])
             part = y[:, :P] + (_curve(g.mean, kn, (C + w).to(F32)) - _curve(g.mean, kn, w.to(F32)))[:, :P] * torch.expm1(f("dmp"))[..., None] + 0.5 * (torch.logsumexp(a, 2) - g.a0 + torch.tanh((g.D * d).sum(2))) + (0.5 * f("lvl") + 0.5 * sft * g.so)[..., None]
             at = (att + 0.5 * sft * g.sb)[..., None]
-            return torch.cat([part, y[:, P:] + at, at.expand(-1, -1, g.t.shape[1]), torch.zeros_like(y[:, P:])], 1).reshape(-1)
+            wh = self.whole
+            if wh is not None and wh.on_spl(x):
+                part = part + 0.5 * wh.spl(x)[g.spi].to(F32)[..., None]
+            o = torch.cat([part, y[:, P:] + at, at.expand(-1, -1, g.t.shape[1]), torch.zeros_like(y[:, P:])], 1)
+            h = wh.hammer(x) if wh is not None else None
+            if h is not None and (h[1].requires_grad or bool((h[1] != 0).any())):
+                from .spec_whole import ramp
+                o = o + (0.5 * h[1][g.si][:, None] * ramp(g.t - h[0][g.si][:, None].double())).to(F32)[:, None, :]
+            return o.reshape(-1)
         dC = (C[:, :P] - g.cr[:, None]).to(F32)
         own = 0.5 * (torch.logsumexp(g.a + g.rt[..., None] * dC[:, :, None], 2) - g.a0)
         G, later, ex = x["rel"]
@@ -681,11 +729,13 @@ class Kept:
     def levels(self, x):
         with torch.no_grad():
             E = self.k0 + self.k1 * self._pass(self.table(x))
-            return E if getattr(self, "O", None) is None else E + self._landings(x)
+            E = E if getattr(self, "O", None) is None else E + self._landings(x)
+            return E if getattr(self, "whole", None) is None else E + self.whole.levels(x, self.wcells).to(E.dtype)
 
     def backward(self, x, G, free=None):
         """The gradient of sum(G x level) by the law's numbers."""
-        y = {q: x[q].detach().clone().requires_grad_(free is None or q in free) for q in sd.LAW + (KEYS if self.every else ())}
+        from .spec_whole import NUMBERS
+        y = {q: x[q].detach().clone().requires_grad_(free is None or q in free) for q in sd.LAW + (KEYS if self.every else ()) + tuple(q for q in NUMBERS if q in x and getattr(self, "whole", None) is not None)}
         with torch.no_grad():
             L = self.table(x)
             d = self._pass(L, (G * self.k1).to(F32))
@@ -693,14 +743,22 @@ class Kept:
         lv = [v.detach().requires_grad_(v.requires_grad) for v in law]
         a = 0
         for g in self.B:
-            self._gains(g, y, lv).backward(d[a:a + g.size])
+            v_ = self._gains(g, y, lv)
+            if v_.requires_grad:                        # nothing of the gains free (only the whole model's numbers): no gradient to pass
+                v_.backward(d[a:a + g.size])
             a += g.size
         torch.autograd.backward([v for v, q in zip(law, lv) if v.requires_grad and q.grad is not None], [q.grad for v, q in zip(law, lv) if v.requires_grad and q.grad is not None])
+        if getattr(self, "whole", None) is not None:
+            self.whole.flush()
         o = {q: (v.grad if v.grad is not None else torch.zeros_like(v)) for q, v in y.items()}
         if getattr(self, "O", None) is not None and (free is None or set(free) & set(sd.LAW)):
             for q, v in self._landings(x, G).items():
                 if free is None or q in free:
                     o[q] = o[q] + v
+        if getattr(self, "whole", None) is not None:
+            for q, v in self.whole.backward(x, G, self.wcells, free).items():
+                if q in o and (free is None or q in free):
+                    o[q] = o[q] + v.to(o[q].dtype)
         return o
 
     def cost(self, x, A, fl, wk, grad=True, free=None):
@@ -713,7 +771,9 @@ class Kept:
     def to(self, dev, tab=None):
         """Its tensors on dev, in place, with the tables there."""
         for k, v in vars(self).items():
-            if k == "lands":
+            if k == "whole" and v is not None:
+                v.to(dev)
+            elif k == "lands":
                 for a, b in vars(v).items():
                     setattr(v, a, sp.move(b, dev))
             elif k not in ("tab", "dev"):

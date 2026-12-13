@@ -65,6 +65,37 @@ def controls(z, t0, S, T):
     return dict(t=np.concatenate([[-(1 << 24)], t]), v=np.concatenate([[0.0], v]), up=up, press=press)
 
 
+def latch(z, t0, S, ctl):
+    """(2026-12-12, a switch: call it after controls, before snap) the sostenuto's latch: a key down when the sostenuto goes down keeps its damper off until the sostenuto comes up.
+    Moves ctl['up'] (the damper's key-up) and S.end (the landing at today's switch: the first time from the new key-up on with the sustain under 64) where it holds. Returns how many strikes."""
+    st, sv = np.asarray(z.get("sostenuto_t", []), float), np.asarray(z.get("sostenuto_v", []), float)
+    if not len(st):
+        return 0
+    s = np.round((st - t0) * SR).astype(np.int64)
+    prev = np.concatenate([[0.0], sv[:-1]])
+    downs, ups = s[(prev < 64) & (sv >= 64)], s[(prev >= 64) & (sv < 64)]
+    pt, pv = ctl["t"], ctl["v"]
+    n = 0
+    for i in range(len(S)):
+        on, up = int(S.on[i]), int(S.on[i] + ctl["up"][i])
+        held = downs[(downs >= on) & (downs < up)]
+        if not len(held):
+            continue
+        r = ups[ups > held[0]]
+        u2 = int(r[0]) if len(r) else 1 << 40
+        if u2 <= up:
+            continue
+        ctl["up"][i] = u2 - on
+        if u2 >= 1 << 39:
+            S.end[i] = 1 << 40
+        else:
+            j = max(int(np.searchsorted(pt, u2, side="right")) - 1, 0)
+            e = u2 if pv[j] < 64 else next((int(t) for t, v in zip(pt[j + 1:], pv[j + 1:]) if v < 64), 1 << 40)
+            S.end[i] = max(int(S.end[i]), e - on) if S.end[i] < 1 << 39 else S.end[i]
+        n += 1
+    return n
+
+
 def snap(S, ctl):
     """The strikes with their landings and turns on the samples of the pedal's messages and the key-ups: from_midi rounds them from the note-on, one sample off in a third of them. In place; returns S."""
     t = ctl["t"]
@@ -141,7 +172,9 @@ class LawWindow(sp.Window):
 
     def levels(self, x):
         E = super().levels(x)
-        return E + self.landings(x) if self.together else E
+        E = E + self.landings(x) if self.together else E
+        wh = getattr(self, "wparts", None)                                               # (2026-12-12) spec_whole: the ring and the other noises
+        return E + wh.levels(x).to(E.dtype) if wh is not None else E
 
     def landings(self, x, G=None):
         """[ntot] the level of the release's sounds of all strikes added as waveforms. With G: the gradient of sum(G x that) by the law's numbers instead."""
@@ -188,6 +221,11 @@ class LawWindow(sp.Window):
             for q, v in self.landings(x, G).items():
                 if free is None or q in free:
                     g[q] = g[q] + v
+        wh = getattr(self, "wparts", None)
+        if wh is not None:
+            for q, v in wh.backward(x, G, None, free).items():
+                if q in g and (free is None or q in free):
+                    g[q] = g[q] + v.to(g[q].dtype)
         return g
 
     def _carried(self, kd, i, a, on, d, end, again, cut):
@@ -321,9 +359,31 @@ class LawWindow(sp.Window):
         m = b.lmean[one][:, None]
         return torch.exp((sp._at(m, self.tab.kn, (C + w).to(F32)[:, 0])[0] - sp._at(m, self.tab.kn, w.to(F32)[:, 0])[0])[:, 0])
 
+    def _netgrid(self, b, x, law, nf):
+        """(each member's mode's row [m, K], the grid's tables SE, CE, PHI, PSI, sk, Ck for the batch's rows, spec_whole.grid) of spec_whole's context network, the clock at the grid's points
+        from the law."""
+        from .spec_whole import GRID, grid
+        if not hasattr(b, "bl"):
+            lr = b.lrow
+            b.bl, inv = torch.unique(lr, return_inverse=True)
+            b.brow = inv.reshape(lr.shape)
+            pos = torch.full((len(b.bl),), lr.numel(), device=self.dev).scatter_reduce_(0, inv.reshape(-1), torch.arange(lr.numel(), device=self.dev), "amin")
+            b.bl_j, b.bl_c = pos // lr.shape[1], b.row.reshape(-1)[pos]
+            b.bk = int(min(self.wparts.KM, max(math.ceil((self.T - float(b.lon.min())) / GRID), 0)))
+        j = b.bl_j
+        tg = b.lon[j].double()[:, None] + GRID * torch.arange(b.bk + 1, dtype=F64, device=self.dev)[None]
+        C = _clock(x, law, b.bl_c[:, None], tg, b.lup[j], b.press[j], b.land[j])[0][:, 0]
+        PHI, PSI = nf["PHI"][b.bl, :b.bk + 1], nf["PSI"][b.bl, :b.bk + 1]
+        SE, CE, sk = grid(PHI, PSI, C)
+        return b.brow, SE, CE, PHI, PSI, sk, C
+
     def _damped(self, b, x, law, out, place, A, rm, omm, om, part, dmp):
         tab, dev = self.tab, self.dev
         extra = [x[q] for q in LAW]
+        wh = getattr(self, "wparts", None)
+        nf = wh.flows(x) if wh is not None else None
+        if nf is not None:
+            extra += list(self._netgrid(b, x, law, nf))
         for size in (sp.DB, sp.DL):
             if not any(q.size == size for q in b.law):
                 continue
@@ -374,15 +434,21 @@ def _clock(x, law, row, t, up, press, land):
 
 
 def _lawful(q, uinv, A, rm, omm, ph, law, part, dmp, knots, c, ci, te, row, lon, lup, press, land, *y):
-    """[r, samples] stretches after the key-up: at every block's two ends the modes' size and turn from the damper's clock, straight between them."""
-    x = dict(zip(LAW, y))
+    """[r, samples] stretches after the key-up: at every block's two ends the modes' size and turn from the damper's clock, straight between them. After the law's numbers y may hold
+    spec_whole's context network's tables (LawWindow._netgrid): the own time and the clock are then the network's."""
+    x, net = dict(zip(LAW, y[:len(LAW)])), y[len(LAW):]
     at = lambda t: sp._pick(t, q)
     tau = torch.cat([q.t, q.t[:, -1:] + q.size], 1)                                      # the blocks' edges within the stretch, samples after the onset, [r, nb + 1]
     tau = torch.maximum(torch.minimum(tau, (q.a + q.ln)[:, None].to(F64)), q.a[:, None].to(F64))
     o = q.one
     j = q.j[o]
     C, w = _clock(x, (c, ci, te), at(row)[o], tau[o] + lon[j][:, None], lup[j], press[j], land[j])
-    spare, C, w = (tau[o][:, None] - C).to(F32)[q.inv], (C + w).to(F32)[q.inv], w.to(F32)[q.inv]          # the own decay's time, the curve's two places
+    s_ = tau[o][:, None] - C
+    if net:
+        from .spec_whole import GRID, at as net_at
+        k = torch.clamp(torch.div(tau[o], GRID, rounding_mode="floor"), 0, net[1].shape[1] - 1).long()
+        s_, C = net_at(at(net[0])[o], k, s_, C, *net[1:])
+    spare, C, w = s_.to(F32)[q.inv], (C + w).to(F32)[q.inv], w.to(F32)[q.inv]          # the own decay's time, the curve's two places
     L = sp._laws(q, law, at(part), dmp)
     g = _curve(L, knots, C)
     if x["travel"].requires_grad or float(x["travel"]) != 0:

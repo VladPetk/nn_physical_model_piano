@@ -375,6 +375,14 @@ class Window:
         sft = self._soft(b) if "sft" in x else None                                    # (2026-12-11) the soft pedal's change of level times 1 + sft, per key
         if sft is not None:
             A = A * torch.exp(0.5 * x["sft"][b.kt][:, None] * sft[0])
+        wh = getattr(self, "wparts", None)                                             # (2026-12-12) spec_whole: the per strike-partial parts
+        nf = wh.flows(x) if wh is not None else None                                   # (2026-12-12) spec_whole's context network: its factors on the grid
+        if wh is not None and (wh.on_spl(x) or nf is not None) and not hasattr(b, "spx"):
+            b.spx = wh.sp_index(torch.as_tensor(b.si, device=dev), b.kt, part)
+        if nf is not None and not hasattr(b, "lrow"):
+            b.lrow = wh.lrow_t[b.spx]
+        if wh is not None and wh.on_spl(x):
+            A = A * torch.exp(0.5 * wh.spl(x)[b.spx])
         r = tab.rate * torch.exp(x["dec"][tab.part]) / SR
         A, rm, omm, dmp = A.to(C64), r[b.mode].to(F32), om[b.mode], x["dmp"].to(F32)          # single precision from here on but for the phases' arguments
         out = torch.zeros(b.m * b.n, device=dev)
@@ -383,7 +391,7 @@ class Window:
             t = torch.arange(FB, device=dev, dtype=F64)
             ph = torch.exp(torch.complex(-r[b.umode], om[b.umode])[..., None] * t).to(C64) * b.uok[..., None]
             for q in b.free:
-                out = place(out, q.j, q.off, _go(_free, q, b.uinv, A, rm, omm, ph, tab.law, part, dmp, tab.kn))
+                out = place(out, q.j, q.off, _go(_free, q, b.uinv, A, rm, omm, ph, tab.law, part, dmp, tab.kn, *((b.lrow, nf["PHI"], nf["PC"]) if nf is not None else ())))
         for size in (DB, DL):
             if not any(q.size == size for q in b.damp):
                 continue
@@ -421,7 +429,17 @@ class Window:
         elif len(b.ox):
             out = self._release(b, x, law, out, place)
         t = torch.arange(b.n, device=dev)[None]
-        return out.reshape(b.m, b.n) * ((t >= b.lo[:, None]) & (t < b.hi[:, None]))
+        res = out.reshape(b.m, b.n) * ((t >= b.lo[:, None]) & (t < b.hi[:, None]))
+        h = wh.hammer(x) if wh is not None else None
+        if h is not None and (h[1].requires_grad or bool((h[1] != 0).any())):                # a hammer on a sounding string: the old sound from the key's next press on
+            si = torch.as_tensor(b.si, device=dev)
+            at = h[0][si] - b.s0
+            rows = torch.nonzero((at < b.n) & (h[1][si] != 0) | (at < b.n) & h[1].requires_grad)[:, 0]
+            if len(rows):
+                from .spec_whole import ramp
+                fac = torch.exp(0.5 * h[1][si[rows]][:, None] * ramp((t - at[rows][:, None]).double())).to(res.dtype)
+                res = res.index_copy(0, rows, res[rows] * fac)
+        return res
 
     def _soft(self, b):
         """([m, K], [m, NB]) what the soft pedal adds to the log power of a batch's modes and of its attacks' bands at the strikes' own pedal; None: no strike of it has the pedal."""
@@ -577,6 +595,8 @@ class Window:
                         va = ya
             v.backward(va.to(v.dtype))
             del v, X, Xa, va
+        if getattr(self, "wparts", None) is not None:
+            self.wparts.flush()
         return {q: (t.grad if t.grad is not None else torch.zeros_like(t)) for q, t in lv.items()}
 
     def cost(self, x, A, fl, wk, grad=True, free=None):
@@ -657,16 +677,39 @@ def _laws(q, law, part, dmp):
     return torch.complex(L.real * torch.exp(dmp).index_select(0, part.reshape(-1)).reshape(part.shape)[..., None], L.imag)
 
 
-def _free(q, uinv, A, rm, omm, ph, law, part, dmp, knots):
-    """[r, samples] stretches with the damper off the string."""
+def _free(q, uinv, A, rm, omm, ph, law, part, dmp, knots, *net):
+    """[r, samples] stretches with the damper off the string. net (spec_whole's context network): (each member's mode's row of the grid's factors [m, K], the factors PHI, their sum
+    PC): the own time at each block's first sample is the network's, and within the block the decay runs at the block's mean factor, a series of `terms` terms in the change."""
     at = lambda t: _pick(t, q)
-    a = -at(rm)[..., None] * (q.f[:, None, None] + (q.t - q.t[:, :1]).to(F32)[:, None])           # [r, K, nb]
+    sg = None
+    if net:
+        from .spec_whole import _eff, terms
+        L = at(net[0])
+        own = q.f[:, None].double() + (q.t - q.t[:, :1])
+        e0, e1 = _eff(net[1], net[2], L, own), _eff(net[1], net[2], L, own + FB)
+        a = -at(rm)[..., None] * e0.to(F32)                                                        # [r, K, nb]
+        sg = (-0.5 * at(rm)[..., None].double() * (e1 - e0 - FB)).to(F32)                           # the decay's change over the block: sg (1 + tau), tau in [-1, 1)
+        nterm = terms(float(sg.abs().max())) if sg.numel() else 1
+        if nterm == 1:
+            sg = None
+        else:
+            a = a + sg
+    else:
+        a = -at(rm)[..., None] * (q.f[:, None, None] + (q.t - q.t[:, :1]).to(F32)[:, None])           # [r, K, nb]
     y = _turn(at(omm)[..., None] * q.t[:, None])
     if q.lw is not None:
         g = _at(_laws(q, law, at(part), dmp), knots, q.u[:, None].expand(-1, 1))[0]               # the curve where it stands (0 before the first landing)
         a, y = a + g.real, y + g.imag
     Z = (at(A) * q.mk)[..., None] * _spin(q.share[:, None, None] * torch.exp(a), y)
-    return torch.bmm(Z.transpose(1, 2), ph[uinv[q.j][:, None], q.mi]).real.reshape(len(q.j), -1) * _inside(q)
+    if sg is None:
+        return torch.bmm(Z.transpose(1, 2), ph[uinv[q.j][:, None], q.mi]).real.reshape(len(q.j), -1) * _inside(q)
+    P_ = ph[uinv[q.j][:, None], q.mi]
+    tau = (torch.arange(FB, device=Z.device, dtype=F32) - 0.5 * FB) / (0.5 * FB)
+    o, Zn = 0, Z
+    for n in range(nterm):
+        o = o + torch.bmm(Zn.transpose(1, 2), P_).real * tau ** n
+        Zn = Zn * sg / (n + 1)
+    return o.reshape(len(q.j), -1) * _inside(q)
 
 
 def _damp(q, uinv, A, rm, omm, ph, law, part, dmp, knots):

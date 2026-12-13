@@ -16,6 +16,7 @@ global time line (gated to [0, T)); a column is cut where its slowest mode is 90
 
 import argparse
 import copy
+import json
 import math
 import os
 import sys
@@ -181,9 +182,26 @@ KNOCK_TOP, KNOCK = 11.0, 0.85   # knock_prior: up to which multiple of the key's
                                 # on after the key-up (velocity 90's releases on keys 21-84: runs/spec_notes/f88/log.txt, 2026-12-10)
 SHORT, LONG = 1.0, 6.0          # Damper.parts: s of hold up to which the short releases' law holds, and from which the 6 s takes' does
 READ_DAMPER = True              # off while scripts/spec_damp.py makes the files
-LAST_DAMPER = 91                # G6, Pianoteq's last key with a damper (the bank's `damp` is 0-8 /s from 92 on, 8-19 below)
+LAST_STEINWAY = 91              # G6, the Steinway D's last key with a damper in Pianoteq (the bank's `damp` is 0-8 /s from 92 on, 8-19 below)
+LAST_DAMPER = LAST_STEINWAY     # the scaffold's instrument's (set_scaffold)
+BETWEEN = "line"                # Repeat between table velocities: "line", a straight line (in log) between the two that bracket the velocity; "cubic", a
+                                # monotone cubic (PCHIP) through all of them, for the level, the start's energy and the hammer's time (log): an instrument
+                                # whose level bends or whose hammer jumps between velocities (the Bluethner, 2026-12-12: runs/spec_notes/bluethner/log.txt)
+OWN_START = False               # Repeat.members, refs: True, every member's start is one of the strike's own velocity's (between table velocities, the
+                                # bracketing velocity's on the member's side); the neighbours lend their modes only. For an instrument whose start changes
+                                # across neighbouring velocities (the Bluethner's hammer 17 -> 6 ms from v30 to v40). instrument.json "starts": "own"
+TIMING = "gap"                  # Repeat's times: "gap", the hammer where the takes' sound begins (a millionth of the first 100 ms' energy) and the modes one
+                                # distance after it for the whole key, looked for up to GAP_MAX; "onset" (2026-12-13), per velocity the modes at the string's
+                                # real onset (where they leave the least start energy, ONSET_BY), no cap, interpolated between velocities, every member's start
+                                # placed so its own onset lands there and cut before the note-on: an instrument whose sound has a precursor before the
+                                # string's onset (the Bluethner's damped keys: 35-45 ms at v10-30, runs/spec_notes/bluethner/log.txt). instrument.json "timing"
+ONSET_BY = "err"                # TIMING "onset": "err", where the modes leave the least start energy; "level", where 300-4000 Hz reaches a tenth of its 0-150 ms peak
+GAP_MAX = int(0.020 * SR)       # TIMING "gap": the hammer-to-modes distance looked for up to this (a key at it is recorded: Repeat.at_cap, GAP_AT_CAP)
+GAP_AT_CAP = set()              # (scaffold, key) whose distance sits at GAP_MAX
+CUT_FADE = 24                   # TIMING "onset": samples of fade before the note-on where a member's start is cut
 OFF_SLIDE, OFF_GAIN = 0.193, 16.6   # Damper.off: s and dB per second of hold (under 1 s), read on keys 92 and 100
 DMAX_REP = int(0.045 * SR)      # the latest hammer looked for
+DLATE_REP = int(0.025 * SR)     # past a later hammer, how far the modes' time is looked for (only where a hammer comes after DMAX_REP)
 START_S, START_FADE = 1.5, 0.3  # s: the start's length (the bank's table stops at 0.15), its fade at the end
 
 
@@ -333,9 +351,7 @@ class Damper:
         q = (round(h, 4), float(vel))
         if q not in self._off:
             rep, out = self.kd.rep, 0.0
-            _, i, w = rep._at(vel)
-            e = rep._bands()[1]
-            a = np.sqrt(np.exp((1 - w) * np.log(e[i]) + w * np.log(e[i + 1])) / self.ref_e)
+            a = np.sqrt(rep.energy(vel) / self.ref_e)
             for j, p in self.between(int(round(h * SR))):
                 d = min(h, 1.0) - min(float(self.lh[j]), 1.0)
                 x = self.wave[j].astype(float)
@@ -388,26 +404,52 @@ class Repeat:
         clean = kd._gm.s2.load_key(kd.k, -200.0, START_S + 0.2)[2]
         on = kd._gm.s2.load_key(kd.k, -200.0, 0.01)[0][0].on
         full = np.array([[clean[(int(v), t)] for t in takes] for v in tab["vels"]])
-        full = shifted(full, tab["lag"][:, takes] * SR)[..., on - LEAD:on + n]                                 # from LEAD before the note-on
+        full_w = shifted(full, tab["lag"][:, takes] * SR)
+        full = full_w[..., on - LEAD:on + n]                                                                    # from LEAD before the note-on
         take = full[..., LEAD:]
         left = take - y0
-        D = DMAX_REP
         c_take = np.concatenate([np.zeros((nv, nt, 1)), np.cumsum(take ** 2, -1)], -1)
+        ce = c_take.mean(1)
+        hit = np.array([int(np.argmax(ce[i] >= 1e-6 * ce[i, min(int(0.1 * SR), n)])) for i in range(nv)])
+        D = max(DMAX_REP, int(hit.max()) + DLATE_REP)                                   # a hammer later than DMAX_REP (the Bluethner's soft touch over key 88: 53-60 ms)
+        self.timing = TIMING
+        if TIMING == "onset":                                                           # the string's onset by level, for the record and the search's reach
+            fr = np.fft.rfftfreq(2 * n, 1 / SR)
+            mid = ((fr >= 300) & (fr < 4000)).astype(float)
+            m2 = int(0.002 * SR)
+            pw = (np.fft.irfft(np.fft.rfft(take, 2 * n) * mid, 2 * n)[..., :75 * m2] ** 2).mean(1).reshape(nv, 75, m2).mean(-1)
+            self.onset_level = np.array([int(np.argmax(q >= 0.1 * q.max())) * m2 for q in pw])          # samples after the note-on, 2 ms frames
+            D = max(D, int(self.onset_level.max()) + int(0.015 * SR))
         c_left = np.concatenate([np.cumsum(left[..., ::-1] ** 2, -1)[..., ::-1], np.zeros((nv, nt, 1))], -1)
         err = np.zeros((nv, D))
         w = rise_(np.arange(RISE_N))
         for d in range(D):
             q = slice(d, d + RISE_N)
             err[:, d] = (c_take[..., d] + ((take[..., q] - y0[..., q] * w) ** 2).sum(-1) + c_left[..., d + RISE_N]).mean(1)
-        ce = c_take.mean(1)
-        self.hit_ = np.array([int(np.argmax(ce[i] >= 1e-6 * ce[i, min(int(0.1 * SR), n)])) for i in range(nv)])
+        self.hit_ = hit
         for i in range(nv):
             err[i, :self.hit_[i]] = np.inf
         # one distance from the hammer to the modes for the whole key (the minima are flat, and the velocities then exchange members)
-        rel = np.arange(0, int(0.020 * SR))
-        cost = sum(err[i, np.minimum(self.hit_[i] + rel, D - 1)] / ce[i, D] for i in range(nv))
-        self.gap = int(rel[np.argmin(cost)])
-        self.set_ = self.hit_ + self.gap
+        if TIMING == "onset":
+            # per velocity the modes where they leave the least start energy (no cap); every start then begins gap before them, gap the longest
+            # precursor of the key (hit to the modes) plus LEAD, so hit_ is the start's anchor (LEAD after its beginning; it may be before the note-on)
+            self.onset_err = np.array([int(np.argmin(err[i])) for i in range(nv)])
+            s_ = self.onset_err if ONSET_BY == "err" else np.maximum(self.onset_level, self.hit_)
+            self.gap = int(max(0, int((s_ - self.hit_).max())))
+            self.hit0_ = self.hit_
+            self.set_ = s_.astype(int)
+            self.hit_ = self.set_ - self.gap
+            self.at_cap = False
+        else:
+            rel = np.arange(0, GAP_MAX)
+            cost = sum(err[i, np.minimum(self.hit_[i] + rel, D - 1)] / ce[i, D] for i in range(nv))
+            self.gap = int(rel[np.argmin(cost)])
+            self.set_ = self.hit_ + self.gap
+            self.at_cap = self.gap >= GAP_MAX - 1
+            if self.at_cap and (kd.scaffold, kd.k) not in GAP_AT_CAP:
+                GAP_AT_CAP.add((kd.scaffold, kd.k))
+                import warnings
+                warnings.warn(f"Repeat: key {kd.k} of {kd.scaffold}: the hammer-to-modes distance sits at its cap ({GAP_MAX / SR * 1e3:.0f} ms)")
         self.err0, self.err1, self.etake = np.array([err[i, h] for i, h in enumerate(self.hit_)]), err.min(1), ce[:, D]     # for the record
         self.mu = np.zeros((nv, K), complex)
         self.mem, self.st_m = np.zeros((nv, nt, K), complex), np.zeros((nv, nt, self.L))         # every take's own
@@ -417,14 +459,18 @@ class Repeat:
         fade = np.ones(self.L)
         fade[-nf:] = 0.5 + 0.5 * np.cos(np.pi * np.arange(nf) / nf)
         fade[:24] = 0.5 - 0.5 * np.cos(np.pi * np.arange(24) / 24)
+        P0 = max(0, -int(self.hit_.min()))                                                 # the starts may begin before the note-on less LEAD
+        if P0:
+            full = full_w[..., on - LEAD - P0:on + n]
         for i, (h, d) in enumerate(zip(self.hit_, self.set_)):
             a = A[i] * np.exp(lam * d)
             self.mu[i] = a.mean(0)
             dev[i] = a - self.mu[i]
             x = full[i].copy()
-            x[:, LEAD:] -= y0[i] * rise_(ix - d)[None]
+            x[:, P0 + LEAD:] -= y0[i] * rise_(ix - d)[None]
             self.mem[i] = a
-            self.st_m[i, :, :self.L - h] = x[:, h:]
+            seg = x[:, P0 + h:P0 + h + self.L]
+            self.st_m[i, :, :seg.shape[-1]] = seg
             self.st_m[i] *= fade
             self.st[i] = self.st_m[i].mean(0)                                               # from LEAD before the hammer
         # the partials' own power: the mean square of the mean's envelope over the first second
@@ -457,9 +503,34 @@ class Repeat:
         i = int(np.clip(np.searchsorted(v, vel) - 1, 0, len(v) - 2))
         return int(np.argmin(np.abs(v - vel))), i, float(np.clip((vel - v[i]) / (v[i + 1] - v[i]), -1.0, 1.0))
 
+    def _log_between(self, vel, name, Y, i, w):
+        """exp of log Y [nv, ...] at vel: the straight line between i and i + 1 (weight w), or with BETWEEN "cubic" and vel strictly inside the table
+        and not one of its velocities, the monotone cubic through all of them (cached per table: without() starts afresh)."""
+        if BETWEEN == "cubic" and self.vels[0] < vel < self.vels[-1] and vel not in self.vels:
+            if not hasattr(self, "_cub"):
+                self._cub = {}
+            if name not in self._cub:
+                from scipy.interpolate import PchipInterpolator
+                self._cub[name] = PchipInterpolator(self.vels, np.log(Y), axis=0)
+            return np.exp(self._cub[name](vel))
+        return np.exp((1 - w) * np.log(Y[i]) + w * np.log(Y[i + 1]))
+
     def power(self, vel):
         _, i, w = self._at(vel)
-        return np.exp((1 - w) * np.log(self.p[i]) + w * np.log(self.p[i + 1]))
+        return self._log_between(vel, "p", self.p, i, w)
+
+    def _start_of(self, j, vel, near, i):
+        """The velocity whose starts member velocity j's takes carry (OWN_START): the strike's own, or between table velocities the bracketing one on j's side."""
+        if not OWN_START:
+            return j
+        if vel == self.vels[near]:
+            return near
+        return i if j <= i else i + 1
+
+    def energy(self, vel):
+        """[NB] the start's energy per octave band at this velocity."""
+        _, i, w = self._at(vel)
+        return self._log_between(vel, "e", self._bands()[1], i, w)
 
     def ratio(self, vel):
         """The scatter's size at this velocity against the pooled one."""
@@ -469,8 +540,35 @@ class Repeat:
     def times(self, vel):
         """(the hammer's time, the modes' time) after the note-on, samples."""
         near, i, w = self._at(vel)
-        h = int(round(max((1 - w) * self.hit_[i] + w * self.hit_[i + 1], 0)))
+        if getattr(self, "timing", "gap") == "onset":
+            s_ = self.hit_ + self.gap
+            if BETWEEN == "cubic":
+                d = int(round(max(float(self._log_between(vel, "set", s_ + 1.0, i, w)) - 1.0, 0)))
+            else:
+                d = int(round(max((1 - w) * s_[i] + w * s_[i + 1], 0)))
+            return d - self.gap, d
+        if BETWEEN == "cubic":
+            h = int(round(max(float(self._log_between(vel, "hit", self.hit_ + 1.0, i, w)) - 1.0, 0)))
+        else:
+            h = int(round(max((1 - w) * self.hit_[i] + w * self.hit_[i + 1], 0)))
         return h, h + self.gap
+
+    def note_on_at(self, vel):
+        """The sample of a start (as starts(), members(), start() give it) where the strike's note-on falls: under TIMING "onset" nothing of a start
+        may sound before it (members(), start() cut there; a user of refs() must cut there too). LEAD - h."""
+        return LEAD - self.times(vel)[0]
+
+    def _cut(self, vel):
+        """[L] the window that keeps a start from sounding before the note-on (ones under TIMING "gap", or where the start begins after it)."""
+        c = self.note_on_at(vel)
+        if getattr(self, "timing", "gap") != "onset" or c <= 0:
+            return None
+        w = np.zeros(self.L)
+        f = 0.5 - 0.5 * np.cos(np.pi * np.arange(CUT_FADE) / CUT_FADE)
+        a = max(c - CUT_FADE, 0)
+        w[a:c] = f[CUT_FADE - (c - a):]
+        w[c:] = 1.0
+        return w
 
     def mean(self, vel):
         near, _, _ = self._at(vel)
@@ -482,7 +580,8 @@ class Repeat:
 
     def start(self, vel):
         near, i, w = self._at(vel)
-        return self.st[near] * self._start_gain(near, i, w)
+        cw = self._cut(vel)
+        return self.st[near] * self._start_gain(near, i, w) * (1.0 if cw is None else cw)
 
     def _start_gain(self, near, i, w):
         e = np.sum(self.st ** 2, 1) + 1e-30
@@ -557,7 +656,7 @@ class Repeat:
         near, i, w = self._at(vel)
         sb, se = self._bands()
         p = self.power(vel)
-        e = np.exp((1 - w) * np.log(se[i]) + w * np.log(se[i + 1]))
+        e = self.energy(vel)
         if soft is not None:
             p, e = p * np.exp(soft[0]), e * np.exp(soft[2])
         if vel == self.vels[near]:
@@ -568,15 +667,19 @@ class Repeat:
             use = [(j, (1 - w if j <= i else w) * rho ** (i - j if j <= i else j - i - 1)) for j in range(i - REACH + 1, i + 1 + REACH) if 0 <= j < len(self.vels)]
         a, st, wt = [], [], []
         nt = self.mem.shape[1]
+        cw = self._cut(vel)
         for j, q in use:
             a.append(self.mem[j] * self._gains(j, vel, p, None if soft is None else soft[1])[None])
-            st.append(sb[j] * np.sqrt(e / se[j])[None, :, None])
+            js = self._start_of(j, vel, near, i) if len(use) > 1 else j
+            st.append(sb[js] * np.sqrt(e / se[js])[None, :, None])
+            if cw is not None:
+                st[-1] = st[-1] * cw
             wt += [0.0 if (leave is not None and j == near and vel == self.vels[near] and t == leave) else q for t in range(nt)]
         if soft is not None:
             wt = [q * (1 - soft[3] + soft[3] * SOFT_PLAIN) for q in wt]
             for q, A, s_ in self._soft_members(vel, p, e, rho):
                 a.append(A)
-                st.append(s_)
+                st.append(s_ if cw is None else s_ * cw)
                 wt += [q * soft[3]] * len(A)
         wt = np.array(wt)
         if leave is not None and soft is not None:
@@ -594,7 +697,7 @@ class Repeat:
         rho = NEIGHBOUR
         near, i, w = self._at(vel)
         se, p = self._bands()[1], self.power(vel)
-        e = np.exp((1 - w) * np.log(se[i]) + w * np.log(se[i + 1]))
+        e = self.energy(vel)
         if soft is not None:
             p, e = p * np.exp(soft[0]), e * np.exp(soft[2])
         if vel == self.vels[near]:
@@ -605,7 +708,8 @@ class Repeat:
             use = [(j, (1 - w if j <= i else w) * rho ** (i - j if j <= i else j - i - 1)) for j in range(i - REACH + 1, i + 1 + REACH) if 0 <= j < len(self.vels)]
         nt = self.mem.shape[1]
         a = [self.mem[j] * self._gains(j, vel, p, None if soft is None else soft[1])[None] for j, _ in use]
-        ref, g, wt = [j * nt + t for j, _ in use for t in range(nt)], [np.sqrt(e / se[j]) for j, _ in use for _ in range(nt)], [q for _, q in use for _ in range(nt)]
+        js = [self._start_of(j, vel, near, i) if len(use) > 1 else j for j, _ in use]
+        ref, g, wt = [jj * nt + t for jj in js for t in range(nt)], [np.sqrt(e / se[jj]) for jj in js for _ in range(nt)], [q for _, q in use for _ in range(nt)]
         if soft is not None:
             wt = [q * (1 - soft[3] + soft[3] * SOFT_PLAIN) for q in wt]
             for q, A, r, b in self._soft_members(vel, p, e, rho, True):
@@ -636,6 +740,7 @@ class Repeat:
             o = copy.copy(self)
             for n in ("vels", "p", "r", "mu", "mem", "hit_", "st", "_sb", "_se"):
                 setattr(o, n, getattr(self, n)[q])
+            o._cub = {}
             o._lt = [(m, M[:, q], co, u) for m, M, co, u in self._lt]
             o._wo = {}
             self._wo[vel] = o
@@ -707,10 +812,38 @@ _KEYS = {}
 
 
 def set_scaffold(path):
-    """The modes and takes from a folder of scripts/spec_table.py (None: the bank and its table); every key is loaded again."""
-    global SCAFFOLD
+    """The modes and takes from a folder of scripts/spec_table.py (None: the bank and its table); every key is loaded again.
+    An instrument other than the Steinway D says so in the folder's instrument.json (2026-12-12): its last key with a damper (`last_damper`),
+    and the folder of its takes (`takes`, which the scripts read through PIANONN_TAKES: check_takes raises if another is in force), and how Repeat goes
+    between velocities (`between`, BETWEEN), and how it times a strike (`timing`, TIMING)."""
+    global SCAFFOLD, LAST_DAMPER, BETWEEN, OWN_START, TIMING, ONSET_BY
+    q = os.path.join(path, "instrument.json") if path else ""
+    inst = json.load(open(q)) if q and os.path.exists(q) else {}
+    if "takes" in inst:
+        check_takes(inst["takes"], path)
     SCAFFOLD = path
+    LAST_DAMPER = int(inst.get("last_damper", LAST_STEINWAY))
+    BETWEEN = inst.get("between", "line")
+    OWN_START = inst.get("starts", "all") == "own"
+    TIMING = inst.get("timing", "gap")
+    ONSET_BY = inst.get("onset_by", "err")
     _KEYS.clear()
+
+
+TAKES_HELD = (("grown_step2", "ROOT"), ("grown_step3", "NOTES"), ("spec_common", "TAKES"))   # the scripts' modules that read PIANONN_TAKES at their import
+
+
+def check_takes(folder, scaffold=None):
+    """Raise if the takes the scripts read are not `folder` (a scaffold's instrument.json names its takes, 2026-12-13: a scaffold set with another
+    instrument's takes in force reads them silently, as spec-net's Bluethner store did): the variable PIANONN_TAKES, which modules not yet imported will
+    read, and every module of TAKES_HELD already imported. Paths compared after normalising."""
+    norm = lambda x: os.path.normcase(os.path.abspath(x))
+    held = [("PIANONN_TAKES", os.environ.get("PIANONN_TAKES"))]
+    held += [(f"{m}.{a}", getattr(sys.modules[m], a)) for m, a in TAKES_HELD if m in sys.modules and hasattr(sys.modules[m], a)]
+    wrong = [(n, v) for n, v in held if v is None or norm(v) != norm(folder)]
+    if wrong:
+        raise ValueError(f"the scaffold {scaffold} is of the takes in {folder}, but " + "; ".join(f"{n} is {v}" for n, v in wrong)
+                         + f": set PIANONN_TAKES={folder} before the scripts are imported")
 
 
 def shifted(x, d):
