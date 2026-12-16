@@ -89,7 +89,169 @@ recording (the reset of 2026-11-11).
   owner judged it not worth running ("we're doing things that don't really need doing"): the training's own curve
   against the known answers (the Blüthner's own keys 0.58 untrained, 0.52 trained) is the check. Not to be done:
   retraining the Blüthner on the mended timing, a new listening set of it. Stereo waits behind this
-  (`runs/spec_stereo`: the two-channel cost is built and tested, the design is not written).
+  (`runs/spec_stereo`: the two-channel cost is built and tested, the design is not written; run on the Blüthner:
+  a left/right ratio per mode leaves -33.9 dB of the right channel, one per partial -14.2 dB, and at v10-30 only
+  about -5 dB).
+  The letters used in chat that day for the forms of cross-piano learning: A compact shared tables (a velocity x
+  frequency surface, per-key band offsets; about 1-2 thousand numbers; the owner: "too optimistic", and the
+  median read above agrees), B a network in place of the tables, C full per-key tables by velocity (9-34 thousand
+  numbers; the owner: "where's the real advantage"), D the streaming loop; "B and D" is the owner's route.
+  Proposed by the agent with it, not decided: the network also gives the attack by velocity and an onset delay;
+  delay and tuning found by scans, since they are not gains; before the real training a planted piano through the
+  same loop (a jump in velocity, per-key colours, top partials removed, a gain per piece, a velocity warp).
+  What the music holds (run, `scratch/bl/coverage.py`): the median key's strikes by velocity band (0-30, 30-45,
+  45-60, 60-75, 75-90, 90-105, 105-127) in the Blüthner's 27.4 h: 211, 728, 1326, 1916, 1842, 532, 16 (keys
+  96-108: 1-37 in all); in twenty minutes 2.6, 8.8, 16, 23, 22, 6.5, 0.2; in all of MAESTRO (198.7 h) 1699,
+  4940, 10358, 16210, 15852, 6530, 513.
+  A redesign was drafted and put to the owner in chat (2026-12-13, later session; the whole not approved; its
+  first step, the evaluator, built on the owner's go-ahead, at the end of this paragraph):
+  every sound from a generator the music can move (a partial's modes times a curve of gain and phase turn from
+  the hammer on, a body of modes shared by the keys and struck by every event, shaped band noise, the ring), no
+  recorded start or release, one evaluator made from the current numbers. The reads behind it (run, CPU,
+  `scratch/redesign/*_log.txt`; 13 keys at velocities 30, 60, 100 on each piano; upper bounds fitted to the takes
+  in waveform, no player): a gain per partial at knots 0, 1, 2, .. 512 ms after the hammer leaves a median
+  18-28 % of the take's energy in the first 10 ms on the Steinway (15-21 % on the Blüthner at v60 and v100) and
+  8 % (5 %) at 10-40 ms, 16-21 % of the knots coming out negative; with a turn of phase per knot 5-7 % and 3-4 %,
+  but on keys with many partials that is the fit's capacity: keys 84-96 (2-8 partials) still leave 10-35 % in the
+  first 10 ms, little of it under 250 Hz. From 40 ms on about 1 % of the take is left, 73-77 % of it under 250 Hz:
+  a knock whose peaks sit at the same frequencies for every key of a piano (keys 60-104; Steinway 56-64, 94-98,
+  124-126, 157, 166, 208 Hz; Blüthner 53, 66, 70-78, 90-94, 106, 116 Hz; log spectra between keys correlated
+  0.61 and 0.56; 24-35 dB down from one 290 ms stretch to the next; energy as velocity^2.3-4.2 and ^3.7-5.4). On
+  the Blüthner's soft strikes it comes before the string. The release's recorded sound after the longest hold is
+  that same ring (70-76 % under 125 Hz, the same peaks for every key, nothing at the key's partials); after the
+  shortest holds it is 15-25 dB louder and partly at the key's partials. Over the 12 table velocities one inner
+  pattern holds 90-95 % of a partial's energy, two 98-99 %. An outside agent's review of the draft (read, its own
+  CPU runs): the present kernels are an FFT per strike and filter, not closed form per cell, and the exact code
+  takes 4.3-8.9 s a window, so the speed of an evaluator without stored products is unproven; a first read of
+  the start (its energy near the bank's partials) was circular, the start holding the modes' negative. The
+  evaluator was then built (run, `runs/spec_eval/proto`; `pianonn/spec_eval.py`; nothing trained with it): every
+  cell's expected level in closed form from the current numbers, nothing stored per window; against a rendered
+  reference median |dB| 0.002-0.018 on six 30 s windows of the Steinway's music, no class beyond 0.3 dB; a window
+  with its gradient 0.10-0.77 s (0.34 s on average, 0.12 s on a fifth of the cells; 126 s before the speed work).
+  My own check of it (run, CPU, `scratch/redesign/eval_check*.py`; one synthetic strike with a hard click, n
+  21,261 coarse cells): it agrees with the whole Gaussian filter (largest miss 1.25 dB); the loss's own filters,
+  cut at +-4 sf, ring before a hard click (about 500 cells read a median 5 dB, up to 21 dB, over the floor where
+  the signal is silent), and the images at negative frequencies, which the evaluator leaves out, are 0.46 dB of
+  the mean level in the first 10 ms there. Neither is measured on a real take yet. The owner on its marks
+  (2026-12-13): today's 0.51 a cell on the Steinway's music is not a mark for a generated model ("dunno if we're
+  ever gonna get to 0.51. Because - it was literally copying the sound from the recording for parts of it"): it is
+  reported beside, with today's model's replays switched off as the other end. And for the cross-piano test the
+  owner proposes a second render of the Blüthner's music with the interactions exaggerated ("symph resonance set
+  very high etc ... It'll be easier to evaluate if they transfer + the two instruments become more different");
+  not rendered yet. Its second step was then built (run, 2026-12-13, `runs/spec_gen`, SUMMARY at the end of
+  `d_final3/log.txt`; `pianonn/spec_gen.py`; not adopted; heard by the owner 2026-12-13: faulty, a "synth whip"): the Steinway's single notes from learnt
+  numbers only, nothing replayed, one network on 88 keys. On 2,527 clips never fitted, median |dB| generated /
+  today's scaffold with its replays off / today's scaffold: 0-10 ms 2.25 / 7.43 / 0.45, 10-40 ms 1.28 / 1.96 /
+  0.30, 40-600 ms 0.64 / 0.88 / 0.21, from 0.6 s on and after the key-up within 0.04 of today's; velocities never
+  fitted read as the fitted ones. Open: the start (the fitted take itself costs 1.91 a cell at 0-10 ms; the modes
+  start as a step), the network telling keys apart too little (worse than free numbers on the same 12 keys), and,
+  in the listening files as written (my read, `scratch/redesign/set_check.py`), sound before the note-on (-54 to
+  -79 dBFS, the top keys starting 9-15 ms early) and a start 10-45 dB too bright over 2 kHz and 5-16 dB short
+  under 250 Hz. On the way the evaluator's gradient was found wrong for steep curves (|q| > 100, single
+  precision) and mended, and on real takes the filters' cut at +-4 sf does not matter (`runs/spec_gen/cut`).
+  2026-12-14 (run, the record `runs/spec_gen/f_fix/log.txt`; sets `samples/gen_notes5_bench`): the work is on
+  four bench keys (37, 60, 92, 108; the owner: no 88-key fit while clear faults remain; the gate back to 88 keys is
+  the owner's ear on these, key 60 first). Where the form cannot make what a take holds, the loss's steep charge
+  for a miss drags the nearest part up to cover it (a low thump, an extra knock: heard); a two-sided cost on
+  pooled cells (`cost=logsqc:4`) removes it (plants: cover +30 -> +8 dB; the owner on `r1sym`: "knock gonbe,
+  attack still not quite right"), and under it a part that starts at nothing stays there, so every part starts
+  from the takes' own levels. Open: the form's attack. The takes' own knock, read where no partial lies (keys
+  92-108 under 1 kHz; mine, CPU, `scratch/redesign/knock_read.txt`, `knock_peaks.txt`): one waveform a key,
+  the same from take to take (0.99-1.00) and from velocity 30 to 127 (0.92-1.00; only its level and delay
+  change), like the neighbouring keys' (0.95-0.99) and unlike keys 8 apart, ringing on shared lines for 60-90 ms;
+  the form's body has free levels and phases per velocity and was fitted one key at a time. The owner on
+  `r4c` (2026-12-15): "it's pretty good. I like it. It's not even the attack now that catches my attenrtinon.
+  Maybe the overall tone is different. But we're reaching places where I find it difficult to judge on single
+  notes"; and, away for the night: "after the planned fixes, you can move onto music. unless you see issues
+  yourself/ what I flagged". Bench round 5 (run, 2026-12-14/15, `runs/spec_gen/f_r5*`, the record in
+  `f_fix/log.txt`; fits on the first 0.6 s with the later cells thinned, 3-6 min a key; IS a cell on an unseen
+  take, mean of 12 notes, `r4c` / `r5a`): 0-10 ms 14.7 / 0.73, 10-40 ms 10.7 / 0.97 from the start procedure alone
+  (the noise awake); the body tied over velocity (`r5b`) and a rise law (`r5c`) equal on the cost that trains and
+  scattered on the IS read, built and off, not heard. Faults found by reading the rendered sets (mine, CPU,
+  `scratch/redesign/tone_read*.txt`, `hiss_read.txt`) and mended in the cost, the form or the procedure: the
+  pooled cost's bias term was 3-4 % off on pure noise (calibrated on rendered noise: `logsqk`); the start
+  procedure read the takes with the cost's floor in them and started empty bands 10 dB under it, a hiss the cost
+  cannot see under its -74 dB floor (5-11 kHz at -75..-79 dBFS where the take holds -100..-104, the same at v30 as
+  at v60; now each knot starts from the take's level over the floor in its own window, and the audit reads the
+  render against the take under the floor); a body mode rang on key 60's partial 2 like a string (523 Hz, Q
+  550-820; the fit turned the partial down and in the render the two cancelled: the partial 5-8 dB under the take;
+  the body's Q is now capped at 200, the takes' knock modes having Q 11-150); the partials' curve ended at 512 ms
+  (knots to 4096 ms added). The form named for the 88 keys: `r5a`'s with those four and 48 shared body modes;
+  fitted as `runs/spec_gen/d_r5` (run, 2026-12-15; the start procedure 43 min, 4,700 steps in 3.5 GPU-h, capped,
+  not stalled; 0.2018 -> 0.1808 a cell on held-back clips). On the 2,527 clips never fitted, median |dB| by region,
+  `d_r5` / `d_final3`: 0-10 ms 0.98 / 2.25, 10-40 ms 0.87 / 1.28, 40-600 ms 0.54 / 0.64, 0.6-6 s 0.16 / 0.16; on the
+  four bench keys the network is level with each key's own fit by the cost that trains except the first 10 ms on
+  keys 92 and 108 (0.63 against 0.50 on key 108). Not heard by the owner. What reading the set found
+  (`samples/gen_notes_d_r5`; mine, CPU, `scratch/redesign/set88_*.txt`, `top_*.txt`, `late_takes.txt`; the fix
+  session's reads in `scratch/spec_gen/r5/`): (1) the strings of keys 92-108 have no dampers and ring when a top key
+  is struck (lines at the other top keys' partials, the same in every take, -44..-57 dB re the struck partial; a
+  third of the energy between key 100's partials above 2 kHz); the note model has no part for it, the noise stands
+  in and ends 4-8 dB short on keys 97-106 at v70 and over: it belongs to the music model's ring, those strings
+  always free; (2) the bank, cut at -54 dBFS, lacks partials today's model had only through its replayed start (97
+  entries over 88 keys x 4 velocities, 64 at v100-127, the loudest -62 dBFS; key 100's partial 2 13 dB low): a step
+  added to the procedure finds a missing or misplaced partial from the takes (35 rows added, among them the
+  fundamentals of keys 28, 31, 38; 3 replaced; a planted partial back at its frequency and decay), a resumed fit
+  with them is running; (3) by energy the model is 0.25-0.5 dB under the take over the attack, the rest of the
+  read's "too quiet" being single cells that dip; (4) under the two-sided cost the noise parts step out and the
+  body's pulse carries the knock; the damper's thump after the key-up (keys 52 and up, -76..-93 dBFS in the set,
+  at the cost's floor) is not generated; (5) a render is one strike of ten members, six of them neighbouring
+  velocities' strikes: 8 of 264 notes drew one whose partial dies 8 dB or more under this velocity's takes late,
+  the expectation being right: late misses are read against the expectation or several seeds; (6) 40-80 Hz at
+  40-150 ms is 3-6 dB short on key 60 (the network moved its low body energy to 91-94 Hz), left. The music stage
+  (step 3): brief and a first plan in `scratch/redesign/brief_music.txt`, `plan_music.txt`; the evaluator and the
+  generator do not yet fit together for music (a build before a training). Since then (run, 2026-12-15): the
+  resumed fits `runs/spec_gen/d_r6` (the found partials) and `d_r7` (the last; set `samples/gen_notes_d_r7`, heard
+  by the owner: "everything sounds decent", key 108 "less bright / full" and "it dies earlier (no ring) and instead
+  we hear noise": its fundamental 3-6 dB low at 0.1-0.4 s, the rest at the take's level but noise where the take
+  has the free strings' lines). Three faults found on the way, none audible in a 6 s note: a law's first knot bent
+  the gain curve before the key-up (mended, `FORM up_zero`); the cost `logsqk` settles 0.6-0.9 dB too quiet
+  because it counts only noise as chance (a cost with each patch's own variance in `pianonn/spec_cost.py`, its GPU
+  check not yet run); and the prior against the hiss (`pull=10`) charged every partial for sounding after the
+  key-up, so `d_r5`-`d_r7`'s damper law cuts the low partials off after holds under 1 s (the fundamental falls
+  35-63 dB in 20 ms against the takes' 2-3 dB; 69-88 % of partials 1-3 at holds of 35-300 ms): every listening set
+  and end read used 6 s holds. The music session (`pianonn/spec_music2.py`, plan `scratch/spec_music2/plan.txt`,
+  started 2026-12-15) took the law from its start with the short holds filled, on a copy
+  (`runs/spec_music2/law`). The first training on the Steinway's music from generated notes, nothing replayed
+  (run, 2026-12-15, `runs/spec_music2/m1`, 40 training windows, 11.6 s a step, stopped by hand at step 400, the
+  unseen windows flat from step 150): on the ten unseen windows 0.523 IS a cell (0.667 untrained; its own draw
+  0.489), against 0.542 for today's model with its replays, 0.510 for N2b_on with its replays, and 8.47 / 3.84 for
+  those two with the replays off; dB beyond a draw 0.95 (untrained 1.96); behind today's model only after a key-up
+  with the pedal up (1.21 against 1.06). Heard by the owner blind beside today's model (`samples/gen_music_m1`):
+  "it's very good. I will not claim that it's the same, but we definitely shouldn't spend time polishing, because
+  this is not the end goal. At this point, we can move on onto a completely different piano". Known and left: keys
+  102 and 105-108 are never struck in the training windows; the render is over the recording under the cost's floor
+  above 8 kHz (median -92.5 against -112.5 dBFS); the law's start gave each partial one average decay (a per-mode
+  start built, `FORM law_modes`, off by default, 0.1844 against 0.1883 a cell on 80 held-out releases). The
+  single notes are closed: no further mends unless the music shows the notes hold it back. Step 4, the
+  exaggerated Blüthner's music from the Steinway's keys (`runs/spec_gen/d_r7_modes`) with note times moved as
+  MAESTRO's are (brief `scratch/redesign/brief_bl.txt`): one training (run, 2026-12-15/16,
+  `runs/spec_music2/bl1`; 60 training windows, 450 steps of everything at about 31 s a step, stopped by the clock,
+  the last 150 steps gaining 0.004; the notes' network adapting through each key's vector and its last layers, a
+  gain, damper speeds, tuning, the ring's decays, per-key tables at 6 dB). On ten unseen windows, dB beyond the
+  model's own draw: 7.92 untrained, 2.02 trained with the given times, 1.57 with times found (the Steinway's own
+  music with exact times: 0.95); IS a cell 19.4 / 0.76 / 0.58 (its own draw 0.50); worst before a strike (3.04)
+  and under 125 Hz (2.57). Note times found by scanning the cost with the model (known answer first: on the
+  Steinway's music with `m1`, 2,917 planted moves come back from 4.6 to 2.8 ms rms without bias, keys 76 and up
+  1.2 ms, 97 % of the scatter's cost recovered): on the Blüthner's test windows 4.32 -> 2.76 ms (half the 16-84 %
+  range; keys 76-87 0.64 ms), chords without bias, the bass little or not at all; a sweep on a model that is still
+  wrong makes times worse, so it waits until its own moves lie within 18 ms. From the music alone: the damper
+  0.57 times the Steinway's speed (the render's 0.42), keys 89-91 undamped as on this piano, a gain of +6.0 dB.
+  Tuning by scan: keys 69 and up placed (34 of 40) and tuned by gradient; both whole-keyboard scans made the stall
+  windows worse and were undone, keys 21-68 staying at the Steinway's (the two pianos are within about 2 cents
+  from key 33 to 92, so that cost little); bass keys run to the scan's edge unless their levels are refitted.
+  Left: the busiest window (1,260 strikes) never fitted the card; one time sweep only; partials the Steinway
+  lacks not added. Listening set `samples/bl_music_bl1` (the recording and the model, open); not yet heard.
+- **The order from here** (the owner, 2026-12-15): no polishing of the Steinway's music ("polishing steinway
+  achieves little"): "we see if we can learn from music rather than individual notes and then move directly onto a
+  very different piano (Blüthner exaggerated)"; "All these res on/off etc gotta go. only different piano is
+  diagnostic really. This will reveal a ton of issues." Then imprecise timing: "when we do Blüthner, we also do it
+  with slighly shifted onsets to simlate Maestro. The goal here is probably either (a) ensuring the model can
+  ignore it and learn or (2) using something to accurately align midi to the recording before training. After that
+  if it all succeeds, we do room and floor for Maestro and do Maestro in mono. Only then stereo once everything
+  else works". So: one training of the Steinway's music from generated notes and its listening set; the
+  Blüthner's music (a render with the interactions exaggerated: `data/pianoteq/bluethner_x_dry_music`, its settings in `GAIN.txt` there) from the Steinway's keys, with exact
+  and with shifted note-ons; the room and the recording's floor, MAESTRO in one channel; stereo last. Checks that
+  need Pianoteq's switches (the resonance off, the pedal moved alone) are no longer marks.
 - **A training is judged by its sound on unseen music, not by which part produces what** (the owner, 2026-12-12):
   "In the end of the day, it's about an accurate final sound. So it'd only matter if that forced the synth into a
   false optimum"; "our loss doesn't care about what model component produces what part of sound, so how would we

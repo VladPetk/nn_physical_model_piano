@@ -120,8 +120,10 @@ class Look:
 class Engine:
     """The transforms of a set of looks for signals of T samples (the global grid), on one device."""
 
-    def __init__(self, looks, T, dev, nfft=None):
+    def __init__(self, looks, T, dev, nfft=None, support=None):
+        """support: the filters' cut in sf (None: SUPPORT); a wider cut reads a frame of more bins (audio() and band(); the model's frames keep the looks' own)."""
         self.looks = looks
+        self.support = SUPPORT if support is None else float(support)
         self.T, self.dev = int(T), dev
         self.hmax = max(l.hmax for l in looks)
         reach = max(l.reach for l in looks)
@@ -130,12 +132,19 @@ class Engine:
         self.ps = None          # per-strike buffers (spec_offsets): {"E": {li: [nf, ns, ng]}, "D": ...} when set
 
     # ---- the per-(frame size, group) gather indices and filter values
+    def gk(self, g):
+        """The group's oversampling of the band's frame: the look's own, or more where the cut is wider than SUPPORT."""
+        if self.support == SUPPORT:
+            return g["k"]
+        return max(int(g["k"]), pow2ceil(2 * self.support * float(np.max(g["sf"])) * g["hop_nat"] / SR))
+
     def _gidx(self, n, li, gi):
         key = (n, li, gi)
         if key not in self._cache:
             g = self.looks[li].groups[gi]
-            L = n * g["k"] // g["hop_nat"]
+            L = n * self.gk(g) // g["hop_nat"]
             df = SR / n
+            SUPPORT = self.support
             b0 = np.floor((g["fc"] - SUPPORT * g["sf"]) / df).astype(np.int64)
             b1 = np.ceil((g["fc"] + SUPPORT * g["sf"]) / df).astype(np.int64)
             S = int(min(max(int((b1 - b0).max()) + 1, 1), L))
@@ -166,7 +175,7 @@ class Engine:
         if S < L:
             Xg = torch.nn.functional.pad(Xg, (0, L - S))
         if smear <= 0:
-            z = torch.fft.ifft(Xg, dim=-1)[..., ::g["k"]] * (L / n)
+            z = torch.fft.ifft(Xg, dim=-1)[..., ::self.gk(g)] * (L / n)
             return z.real ** 2 + z.imag ** 2
         # the smear (the strike moved in time by N(0, smear^2) as one piece): |z|^2 on a grid finer than z's own, its
         # step hop_nat / K at most half the smear's sd and at most half z's own step (so |z|^2 is sampled without
@@ -197,8 +206,8 @@ class Engine:
         if S < L:
             Xg = torch.nn.functional.pad(Xg, (0, L - S))
             Xd = torch.nn.functional.pad(Xd, (0, L - S))
-        z = torch.fft.ifft(Xg, dim=-1)[..., ::g["k"]] * (L / n)
-        zd = torch.fft.ifft(Xd, dim=-1)[..., ::g["k"]] * (L / n)
+        z = torch.fft.ifft(Xg, dim=-1)[..., ::self.gk(g)] * (L / n)
+        zd = torch.fft.ifft(Xd, dim=-1)[..., ::self.gk(g)] * (L / n)
         return z.real ** 2 + z.imag ** 2, 2 * (z.real * zd.real + z.imag * zd.imag)
 
     @staticmethod
