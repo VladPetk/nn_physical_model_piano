@@ -81,7 +81,7 @@ def _runs(pt, strike, flat, Z, parent, chunk):
             yield u // pt.n, u % pt.n, torch.zeros(len(u), pt.P, dtype=C128, device=z_.device).index_put_((inv, pt.slot[c_]), z_, accumulate=True)
 
 
-def _moments(pt, strike, flat, Z, member_w, parent, noise, chunk):
+def _moments(pt, strike, flat, Z, member_w, parent, noise, chunk, room=None):
     """(C [n, P, P] the covariance of a patch's cells, own [n] what of |C|^2 is each strike's with itself, less the variance of its level over its members; per patch the strike whose members'
     levels scatter most: its number, that variance, its C_s and its own part of `own`)."""
     P, dev = pt.P, pt.w.device
@@ -107,7 +107,20 @@ def _moments(pt, strike, flat, Z, member_w, parent, noise, chunk):
     lag = torch.arange(P, device=dev)[:, None] - torch.arange(P, device=dev)[None]
     R = pt.rho[:, lag.abs()]
     R = torch.where(lag[None] >= 0, R, R.conj())                                           # E z(c) z*(c'), [nf, P, P]
-    return C + R[pt.pf] * (N[:, :, None] * N[:, None, :]), own, (top, to, tC)
+    if room is None:
+        return C + R[pt.pf] * (N[:, :, None] * N[:, None, :]), own, (top, to, tC)
+    # a room's tail (2026-12-16; room: its level and how much of a steady sound's level it would have, both [ntot]): the sound through a random tail is Gaussian as noise is, but has the sound's own lines.
+    # As much of it as the sound that is there would keep up is correlated over a patch as that sound; the rest comes from what has sounded before, many lines: as white noise.
+    # Read on draws of two windows of MAESTRO's music (scratch/maestro_reads/mmbias.py)
+    level, hold = room
+    B = torch.zeros(pt.n, P, dtype=F64, device=dev)
+    B[pt.of[on], pt.slot[on]] = torch.sqrt(level.double()[on].clamp(min=0))
+    k = torch.zeros(pt.n, dtype=F64, device=dev).scatter_reduce_(0, pt.of[on], hold.double()[on], "amax")
+    dg = torch.sqrt(torch.diagonal(C, dim1=1, dim2=2).real.clamp(min=0))
+    dd = dg[:, :, None] * dg[:, None, :]
+    lam = (k * (dg ** 2).sum(1) / (B ** 2).sum(1).clamp(min=1e-300)).clamp(max=1.0)[:, None, None]
+    Q = lam * torch.where(dd > 0, C / torch.where(dd > 0, dd, torch.ones_like(dd)), R[pt.pf]) + (1 - lam) * R[pt.pf]
+    return C + R[pt.pf] * (N[:, :, None] * N[:, None, :]) + Q * (B[:, :, None] * B[:, None, :]), own, (top, to, tC)
 
 
 _tr = lambda C: torch.diagonal(C, dim1=1, dim2=2).real.sum(1)
@@ -141,12 +154,12 @@ def gauss_log(lam):
     return f.sum(-1) * (x[1] - x[0])
 
 
-def bias(pt, strike, flat, Z, member_w, parent, noise, chunk=1 << 22):
+def bias(pt, strike, flat, Z, member_w, parent, noise, chunk=1 << 22, room=None):
     """[pt.n] the mean of a patch's log reading where the model is the truth (chance()'s arguments). Two kinds of chance: phases and noise, taken as a gamma of the patch's mean and variance (where
     the noise carries the patch the gamma's known miss on that filter's noise taken out: the noise alone is Gaussian, its mean log exact, gauss_log; by the square of the noise's share, its share of
     the variance); and which member a strike is, a choice among a few: for the strike whose members scatter most in the patch the mean over its members is taken as it is, each member's own mean and
-    variance under the gamma (2026-12-15: with the members in the gamma too, key 60 v100 read 0.3 dB loud; the other strikes' members stay in it)."""
-    C, own, (top, to, tC) = _moments(pt, strike, flat, Z, member_w, parent, noise, chunk)
+    variance under the gamma (2026-12-15: with the members in the gamma too, key 60 v100 read 0.3 dB loud; the other strikes' members stay in it). room: a room's level (not in `noise`) and its hold, [ntot] both (_moments)."""
+    C, own, (top, to, tC) = _moments(pt, strike, flat, Z, member_w, parent, noise, chunk, room)
     m = _tr(C)
     nz = _gather(pt.n, pt.of[pt.on], noise.double()[pt.on])
 

@@ -579,7 +579,11 @@ def tune(songs, m, log, sds=(15.0, 0.7), at0=None, strikes=8, keys=None, **kw):
     for s in songs:
         s.to(s.gr.dev).place(m)
         torch.cuda.empty_cache()
-        T.add(s, keys=keys)
+        try:
+            T.add(s, keys=keys)
+        except torch.OutOfMemoryError:
+            log(f"      a window of {s.win.S} strikes left out of the scan, the card too small")
+            m.nums.cache, m.nums.kcache = {}, {}
         s.to("cpu")
     z = np.zeros(len(m.keys))
     o = T.read(sds, at0 or (z, z))

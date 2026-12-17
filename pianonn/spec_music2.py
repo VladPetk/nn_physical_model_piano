@@ -359,7 +359,10 @@ class Window:
             f = 1.0 if sf is None else torch.exp(sf["key"])[self.r_k]
             own = 0.0 if sf is None else sf["part"][self.r_part]
             lw = torch.clamp((self.Ut - 0.256) / (1.024 - 0.256), 0, 1)[rs]                # the late part comes in from 0.256 to 1.024 s
-            kdb = kdb + self.q_t[rs][:, None] * ((self.s_lev[self.r_curve] * f + own)[:, None] + lw * (self.s_late[self.r_curve] * f)[:, None])
+            late = self.s_late[self.r_curve] * f
+            if sf is not None and "late" in sf:                                            # a free number a partial beside the soft notes' own (spec_maestro.Numbers, soft_late)
+                late = late + sf["late"][self.r_part]
+            kdb = kdb + self.q_t[rs][:, None] * ((self.s_lev[self.r_curve] * f + own)[:, None] + lw * late[:, None])
         if ctx is not None:                                                                # its starting level, and a factor on its own decay from a knot to the next
             d = (ctx["phi"][:, :-1] - 1) * ctx["rate"][:, None] * torch.diff(self.Ut[rs], dim=1)
             kdb = kdb + ctx["dl"][:, None] - torch.cat([torch.zeros_like(d[:, :1]), torch.cumsum(d, 1)], 1) / ev.LN10_20
@@ -400,6 +403,7 @@ class Window:
         soft_b, soft_n = self._soft_at(sf, f_np), self._soft_at(sf, fcn)
         bon = np.array([float(q["bon"].detach()) for q in Q])[self.pair]
         dn = np.array([float(q["dn"].detach()) if "dn" in q else 0.0 for q in Q])[self.pair]
+        tint = getattr(self, "tint", None)                                                 # a recording's colour (pianonn/spec_maestro.py), dB: "body" [M], "band" [NB]; None: none
         t, db, ph, tau = [self.on + bon], [st("bdb_s") + soft_b], [st("bph_s")], [st("tau")]
         noise = [(self.on + self.ham_s + dn, sg.tie_knots(fv * 10 ** ((st("ns") + soft_n[:, :, None]) / 10), sg.NOISE_KS), sg.NOISE_KS)]
         # the key-ups that land
@@ -425,6 +429,10 @@ class Window:
                     t.append(w); db.append(e(ped["body"][d])); ph.append(e(ped["phase"][d])); tau.append(torch.full((len(w),), sg.TAU0, dtype=F64, device=dev))
                     noise.append((w, e(fv * 10 ** (ped["noise"][d] / 10)), sg.NOISE_KU))
         t = np.concatenate(t)
+        if tint is not None:
+            db = [q + tint["body"] for q in db]
+            noise = [(te, v * 10 ** (tint["band"][None, :, None] / 10), kn) for te, v, kn in noise]
+            self.ev_src = dict(t=t, db=torch.cat(db).double(), ph=torch.cat(ph).double(), tau=torch.cat(tau).double(), rate=br.double(), f=bf.double(), bc=st("bc").double() if "bc" in Q[0] and sg.BODY_KT is not None else None)
         a = torch.polar(10 ** (torch.cat(db).double() / 20), torch.cat(ph).double())
         n = len(t)
         I = lambda q, d=F64: torch.as_tensor(q, dtype=d, device=dev)
@@ -603,6 +611,13 @@ def _again(f, *a):
     return checkpoint(f, *a, use_reentrant=False) if torch.is_grad_enabled() and any(torch.is_tensor(x) and x.requires_grad for x in a) else f(*a)
 
 
+def log_modes(e0, r0, U, most=2e7):
+    """[rows, n] log of the sum of the modes' powers e0 exp(-2 r0 U) [rows, modes] at the times U [rows, n]; a busy window's rows in pieces (in one: over 1 GB a table)."""
+    f = lambda e, r, u: torch.log(torch.einsum("rm,rmu->ru", e, torch.exp(-2 * r[:, :, None] * u[:, None])).clamp(min=1e-300))
+    n = max(int(most // (U.shape[1] * e0.shape[1])), 1)
+    return f(e0, r0, U) if len(U) <= n else torch.cat([_again(f, *q) for q in zip(e0.split(n), r0.split(n), U.split(n))])
+
+
 class Ring:
     """The energy of every partial of every string that the strikes' sound sets ringing while its damper is off (spec_whole's ring, its sources from the generator's notes):
         dE_b / dt = - d_b(t) E_b + sum_a s_ab 2 r_b g_ab S_a(t) + sum_i k_ib D_i(f_b) delta(t - t_i),
@@ -760,7 +775,7 @@ class Ring:
         fine = lambda a: torch.cat([(a[:, :-1, None] + (a[:, 1:] - a[:, :-1])[:, :, None] * h).reshape(len(a), -1), a[:, -1:]], 1)
         h = torch.tensor([0.0, 0.25, 0.5, 0.75], dtype=F64, device=self.dev)                  # three points more between two knots: the modes' sum bends there (1.5 dB over without them)
         U, kdb = fine(w.Ut[rs]), fine(kdb)
-        L = torch.log(torch.einsum("rm,rmu->ru", self.e0[r], torch.exp(-2 * self.r0[r][:, :, None] * U[:, None])).clamp(min=1e-300)) + kdb * (math.log(10) / 10)
+        L = log_modes(self.e0[r], self.r0[r], U) + kdb * (math.log(10) / 10)
         last = 4 * (w.nUt[rs] - 1)[:, None]
         rm = torch.where(self.e0[r] > 0, self.r0[r], torch.full_like(self.r0[r], 1e9)).min(1).values[:, None]
         out = torch.zeros(ns, self.nt, dtype=F64, device=self.dev)
@@ -969,14 +984,17 @@ class Context:
         self.u = u
         return dict(dl=u[:, 0, 0] * 10 / math.log(10), phi=torch.exp(FMAX * torch.tanh(u[..., 1])), psi=torch.exp(FMAX * torch.tanh(u[..., 2])), rate=self.rate)
 
-    def ringing(self, m):
+    def ringing(self, m, w=None):
+        """w: other weights than m's (the ring held at its start on damped strings): nothing is kept for prior()."""
         n, k = self.Rt.shape[:2]
         o = []
         for a in torch.arange(n, device=self.Rt.device).split(512):
             X = torch.cat([self.Rt[a], self.Rl[a][:, None].expand(-1, k, -1)], 2).reshape(len(a) * k, -1)
-            o.append(self.net(m.net["rnet"].float(), X, (X.shape[1], HID, HID, 2)).double().reshape(len(a), k, 2))
-        self.v = torch.cat(o)
-        u = torch.exp(FMAX * torch.tanh(self.v))[:, self.ix]
+            o.append(self.net((m.net["rnet"] if w is None else w).float(), X, (X.shape[1], HID, HID, 2)).double().reshape(len(a), k, 2))
+        v = torch.cat(o)
+        if w is None:
+            self.v = v
+        u = torch.exp(FMAX * torch.tanh(v))[:, self.ix]
         return dict(intake=u[..., 0], decay=u[..., 1])
 
     def prior(self):
@@ -995,7 +1013,7 @@ class Context:
 LATE_HELD = 1.0                  # s: the music's table corrections of the gain curve at knots from here on are held at 0; dec carries a slow change (it has no velocity axis and reaches past the last knot)
 
 
-PRIOR_SD = {"table": 0.3, "step": 0.15, "pp.dec": 0.1, "pp.dmp": 0.3, "pp.shp": 0.5, "sf.key": 0.3, "sf.part": 3.0, "sf.band": 3.0, "x.z": 5.0, "x.tilt": 1.0, "x.key": 1.0, "x.delay": 0.01, "x.ham": 3.0,
+PRIOR_SD = {"table": 0.3, "step": 0.15, "pp.dec": 0.1, "pp.dmp": 0.3, "pp.shp": 0.5, "sf.key": 0.3, "sf.part": 3.0, "sf.late": 3.0, "sf.band": 3.0, "x.z": 5.0, "x.tilt": 1.0, "x.key": 1.0, "x.delay": 0.01, "x.ham": 3.0,
             "x.spd": 1.0, "x.spk": 1.0, "x.cents": 15.0, "x.strc": 0.5,
             "ped.body": 10.0, "ped.phase": 3.0, "ped.noise": 10.0,
             # the notes' network for another piano: a key's vector by about the step to its neighbour (0.33 a number), the last layers by what moves an output by 10 dB (one over the hidden layer's size), the body's
@@ -1040,7 +1058,7 @@ class Numbers:
         p0 = np.concatenate([[0], np.cumsum(n)])
         ki = torch.as_tensor([at[k] for k in w.keys], device=self.dev)
         pi = torch.as_tensor(np.concatenate([np.arange(p0[at[k]], p0[at[k] + 1]) for k in w.keys]), device=self.dev)
-        return (dict(self.x, key=self.x["key"][ki], ham=self.x["ham"][ki], spk=self.x["spk"][ki], cents=self.x["cents"][ki], strc=self.x["strc"][ki], spk_all=self.x["spk"]), {q: v[pi] for q, v in self.pp.items()}, dict(key=self.sf["key"][ki], part=self.sf["part"][pi], band=self.sf["band"]))
+        return (dict(self.x, key=self.x["key"][ki], ham=self.x["ham"][ki], spk=self.x["spk"][ki], cents=self.x["cents"][ki], strc=self.x["strc"][ki], spk_all=self.x["spk"]), {q: v[pi] for q, v in self.pp.items()}, dict(key=self.sf["key"][ki], part=self.sf["part"][pi], band=self.sf["band"], **({"late": self.sf["late"][pi]} if "late" in self.sf else {})))
 
     def prior(self, sd=None):
         """What holds the piano's numbers at their start, in a squared sd over 2 (PRIOR_SD; sd: others for some); the networks' is Context.prior, a window's. The tables are in the network's own units
@@ -1220,6 +1238,8 @@ class Song:
     """A window's strikes with everything that does not change while the numbers move (but for place(): the knots, made again now and then). A [ntot], w [ntot]: the recording's levels and the cells'
     weights on the grid gr."""
 
+    hall = None                  # a recording's room (pianonn/spec_maestro.py): hall(m, p, Q, noise, E) -> its level in every cell; None: none
+
     def __init__(self, win, gr, A, w, statics, N=12, fused=3, like=None):
         self.win, self.gr, self.A, self.w = win, gr, A, w.double()
         if like is not None:                                                               # another window on the same grid and weights: what they share is made once
@@ -1295,14 +1315,22 @@ class Song:
                 cells = torch.as_tensor(keep[t0[self.gr.fi] + self.gr.ci // tile], device=self.gr.dev)
             En = self.noise.levels(noise, cells)
             Es, s, flat, Z = strikes_parts(self.evl, p if grad else det, pl, grad, tiny=TINY, under=En.detach() + self.fl)
-            ring = lambda: self.ring.levels(self.ring.energy(m.ring, x, m.nums, Q, p, ctx=self.ctx.ringing(m) if getattr(self, "ctx", None) else None))
+            def ring():
+                E_ = self.ring.energy(m.ring, x, m.nums, Q, p, ctx=self.ctx.ringing(m) if getattr(self, "ctx", None) else None)
+                return self.ring.levels(E_) if self.hall is None else (self.ring.levels(E_), self.hall(m, p, Q, noise, E_))
             if grad:                                                                       # its workings (5 GB for a busy window) made again for the gradient and not kept
                 from torch.utils.checkpoint import checkpoint
                 Er = checkpoint(ring, use_reentrant=False)
             else:
                 Er = ring()
+        if self.hall is not None:                                                          # the room counts as noise in the bias
+            Er, Eh = Er
+            if parts is not None:
+                parts["room"] = Eh.detach()
+            self.hall.now = Eh.detach()
+            En = En + Eh
         if parts is not None:
-            parts.update(strikes=Es.detach().double(), noise=En.detach(), ring=Er.detach())
+            parts.update(strikes=Es.detach().double(), noise=En.detach() - parts.get("room", 0.0), ring=Er.detach())
         return Es.double() + En + Er, (s, flat, Z, En.detach() + rest(Es, flat, Z), Er.detach()), pl
 
     def whole(self, m, parts=None, bias=True, most=1e8):
@@ -1326,7 +1354,13 @@ class Song:
             p, Q, noise, x = self.rows(m)
             pl = self.evl.plan(p)
             E = self.noise.levels(noise)
-            Er = self.ring.levels(self.ring.energy(m.ring, x, m.nums, Q, p, ctx=self.ctx.ringing(m) if getattr(self, "ctx", None) else None))
+            E_ = self.ring.energy(m.ring, x, m.nums, Q, p, ctx=self.ctx.ringing(m) if getattr(self, "ctx", None) else None)
+            Er, Eh = self.ring.levels(E_), None
+            if self.hall is not None:
+                Eh = self.hall(m, p, Q, noise, E_)
+                self.hall.now = Eh
+                E = E + Eh
+            del E_
             g = pl[4] * gr.nf + pl[1]                                                      # a strike's cells in a filter: at most from its first to its last
             _, gi = torch.unique_consecutive(g, return_inverse=True)
             k = int(gi[-1]) + 1
@@ -1351,7 +1385,7 @@ class Song:
                     bi = torch.where(pt.ok, self.bias(pt, (s, f, Z, E + rest(e, f, Z), Er)), bi)
                 del e, s, f, Z
             if parts is not None:
-                parts.update(strikes=Es, noise=E, ring=Er)
+                parts.update(strikes=Es, noise=E if Eh is None else E - Eh, ring=Er, **({} if Eh is None else dict(room=Eh)))
         return Es + E + Er, bi
 
     def bias(self, pt, out):
@@ -1362,7 +1396,9 @@ class Song:
         c = torch.nonzero((Er > 0.01 * self.fl) & pt.on)[:, 0]
         zr = torch.polar(torch.sqrt(Er[c]), ev.TWO_PI * torch.remainder(self.gr.fc_t[pt.fi[c]] * (c - self.gr.base_t[pt.fi[c]]).double() * self.gr.hop_t[pt.fi[c]] / SR, 1.0))
         par = torch.cat([w.ev_parent, w.ev_parent.new_tensor([int(w.ev_parent.max()) + 1])])
-        return bias(pt, torch.cat([s, torch.full_like(c, n)]), torch.cat([flat, c]), torch.cat([Z.to(C128), zr]), torch.cat([w.ev_w, w.ev_w.new_ones(1)]), par, En + self.fl)
+        eh = getattr(self.hall, "now", None)                                               # a room's level, in En with the noises
+        return bias(pt, torch.cat([s, torch.full_like(c, n)]), torch.cat([flat, c]), torch.cat([Z.to(C128), zr]), torch.cat([w.ev_w, w.ev_w.new_ones(1)]), par, En + self.fl - (0.0 if eh is None else eh),
+                    **({} if eh is None else dict(room=(eh, self.hall.hold))))
 
     def cost(self, m, q=None, seed=0, grad=True, held=None):
         """(the cost, the weight it stands for, the bias, the plan): on every cell, or on a random share q of the tiles (their weights over q). held: (bias, plan) of an earlier call, kept."""
@@ -1381,15 +1417,16 @@ class Song:
             c = patch_cost(pt, self.A, E + self.fl, b)
         return c, float(w.sum()), b, pl
 
-    def draw(self, m, rng, floor_db=None, only=None, quiet=-115.0):
+    def draw(self, m, rng, floor_db=None, only=None, quiet=-115.0, send=None, turn=None):
         """[T] float64: the window once as sound: one member a strike by its weight at a random phase (a single draw of a strike can be one whose partial dies early: late reads take several), the
         body's events at random phases, the noises as band noise of their summed variance, the ring as one tone a string's partial at a random phase; floor_db: white noise added. only: the parts
-        wanted ("strikes", "body", "noise", "ring"). A partial is followed until it is under `quiet` dBFS for good."""
+        wanted ("strikes", "body", "noise", "ring"). A partial is followed until it is under `quiet` dBFS for good. send [the piano's keys]: every source times its key's power here (what a room is fed
+        with: pianonn/spec_maestro.py), the same chance as without it. turn (with send; spec_maestro.Even): every partial's bus and turn of phase; the buses [turn.n, T] come back, the noises in the first."""
         only = {"strikes", "body", "noise", "ring"} if only is None else set(only)
         w, dev, T = self.win, self.gr.dev, self.win.T
         with torch.no_grad():
             p, Q, noise, x = self.rows(m)
-            out = torch.zeros(T, dtype=F64, device=dev)
+            out = torch.zeros(T if turn is None else turn.n * T, dtype=F64, device=dev)
             ns, nm = len(w.ev_w), len(w.member_w)
             g = torch.zeros(ns, dtype=C128, device=dev)
             mw, par = w.member_w.cpu().numpy(), w.parent.cpu().numpy()
@@ -1400,10 +1437,22 @@ class Song:
                     g[i] = complex(np.exp(2j * np.pi * rng.random()) / math.sqrt(mw[i]))
             if "body" in only and ns > nm:
                 g[nm:] = torch.as_tensor(np.exp(2j * np.pi * rng.random(ns - nm)), device=dev)
+            if send is not None:                                                           # the strikes, the key-ups, the pedal's events
+                sk = send[torch.as_tensor(self.ring.sk, device=dev)]
+                kw = [sk, sk[torch.as_tensor(w.keyups, device=dev)]]
+                kw.append(sk.new_ones(ns - nm - len(kw[0]) - len(kw[1])))
+                skw = torch.cat([sk[w.parent], *kw])
+                g = g * torch.sqrt(skw)
+                sets = [kw[0]] + ([kw[1]] if len(kw[1]) else [])
+                sets += [sk.new_ones(len(q[0])) for q in noise[len(sets):]]
+                noise = [(te, var * e[:, None, None], kn) for (te, var, kn), e in zip(noise, sets)]
             a = torch.complex(p["are"], p["aim"]) * g[p["strike"]][:, None]
             r = torch.nonzero(a.abs().sum(1) > 0)[:, 0]
             kt, kl, kr, nk, rate, f, on = p["kt"][r], p["kdb"][r] * ev.LN10_20, p["krad"][r], p["nk"][r], p["rate"][r], p["f"][r], p["on"][r]
             a = a[r]
+            if turn is not None:
+                bus, c = turn(f, rate, a, skw[p["strike"][r]])
+                a = a * c[:, None]
             # how long each row is heard: the last knot where its modes' amplitudes under the gain are over `quiet`, and from the last knot on the slowest mode's own decay
             env = torch.einsum("rm,rmk->rk", a.abs(), torch.exp(-rate[:, :, None] * kt[:, None])) * torch.exp(kl)
             lim = 10 ** (quiet / 20)
@@ -1440,22 +1489,35 @@ class Song:
                     y += z.abs()[:, None] * torch.exp(lg - rate[q, h][:, None] * t) * torch.cos(ev.TWO_PI * torch.remainder(f[q, h][:, None] * t, 1.0) + ph + torch.angle(z)[:, None])
                 idx = n0[q][:, None] + i
                 y = torch.where(idx <= n1[q][:, None], y, torch.zeros_like(y))
-                out.index_add_(0, idx.clamp(max=T - 1).reshape(-1), y.reshape(-1))
+                idx = idx.clamp(max=T - 1)
+                if turn is not None:
+                    idx = idx + bus[q][:, None] * T
+                out.index_add_(0, idx.reshape(-1), y.reshape(-1))
                 b = e
             if "noise" in only:
-                out += self._draw_noise(noise, rng)
+                out[:T] += self._draw_noise(noise, rng)
             if "ring" in only:
                 E = self.ring.energy(m.ring, x, m.nums, Q, p, ctx=self.ctx.ringing(m) if getattr(self, "ctx", None) else None)
+                tint = getattr(w, "tint", None)
+                E = E if tint is None else E * 10 ** (tint["part"] / 10)[:, None]
                 keep = torch.nonzero(E.max(1).values > 10 ** (quiet / 10))[:, 0]
+                E = E if send is None else E * send[self.ring.kof_t][:, None]
                 amp, fr = torch.sqrt(2 * E[keep]), torch.as_tensor(self.ring.f, dtype=F64, device=dev)[keep]
                 ph = torch.as_tensor(rng.random(len(keep)), dtype=F64, device=dev)
+                if turn is not None:
+                    bus, c_ = turn(fr[:, None], torch.full_like(fr, 0.5)[:, None], amp.max(1).values[:, None].to(C128), send[self.ring.kof_t][keep])
+                    ph = ph + torch.angle(c_) / ev.TWO_PI
                 n = torch.arange(T, device=dev, dtype=F64)
                 y = (n - self.ring.g0) / RDT
                 j = torch.clamp(y.floor().long(), 0, self.ring.nt - 2)
                 u = (y - j).clamp(0, 1)
                 for c in torch.arange(len(keep), device=dev).split(32):
-                    out += ((amp[c][:, j] * (1 - u) + amp[c][:, j + 1] * u) * torch.sin(ev.TWO_PI * torch.remainder(fr[c][:, None] * n / SR + ph[c][:, None], 1.0))).sum(0)
-            out = out.cpu().numpy()
+                    v = (amp[c][:, j] * (1 - u) + amp[c][:, j + 1] * u) * torch.sin(ev.TWO_PI * torch.remainder(fr[c][:, None] * n / SR + ph[c][:, None], 1.0))
+                    if turn is None:
+                        out += v.sum(0)
+                    else:
+                        out.view(turn.n, T).index_add_(0, bus[c], v)
+            out = (out if turn is None else out.view(turn.n, T)).cpu().numpy()
         return out if floor_db is None else out + rng.standard_normal(T) * 10 ** (floor_db / 20)
 
     def _draw_noise(self, noise, rng):
@@ -1614,7 +1676,7 @@ class Onsets:
             g.ntot = int(g.ncell.sum())
             T_ = lambda q, d=F64: torch.as_tensor(np.asarray(q), dtype=d, device=dev)
             g.hop_t, g.base_t, g.ncell_t = T_(g.hop), T_(g.base, torch.int64), T_(g.ncell, torch.int64)
-            flo = gr.floor(sg.floor_var(FLOOR_DB))[gr.base]
+            flo = song.evl.fl_f
             gr._fine = (g, WindowEvaluator.__new__(WindowEvaluator), NoiseOp(g, flo, chunk=1 << 20))
             gr._fine[1].__dict__.update(song.evl.__dict__)
             gr._fine[1].gr, gr._fine[1].fl_f = g, flo
@@ -1849,7 +1911,7 @@ class TuneScan:
                 self.strikes[ki] += int((on > 0).sum())
                 fold0 = self.seen
                 pn, pB = R.pn[i0:i1, None], R.pB[i0:i1, None]
-                c, v = m.x["cents"][ki].detach(), m.x["strc"][ki].detach()
+                c, v = m.x["cents"][ki].detach() + getattr(song, "cents0", 0.0), m.x["strc"][ki].detach()
                 f = torch.as_tensor(R.f0[i0:i1], dtype=F64, device=dev)[:, None] * tuned(c + dc[None], v + ds[None], pn, pB)       # [partials, G]
                 rest = torch.maximum(T - K0[a], 0.5 * fl)
                 for h in hops:

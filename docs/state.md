@@ -240,7 +240,14 @@ recording (the reset of 2026-11-11).
   windows worse and were undone, keys 21-68 staying at the Steinway's (the two pianos are within about 2 cents
   from key 33 to 92, so that cost little); bass keys run to the scan's edge unless their levels are refitted.
   Left: the busiest window (1,260 strikes) never fitted the card; one time sweep only; partials the Steinway
-  lacks not added. Listening set `samples/bl_music_bl1` (the recording and the model, open); not yet heard.
+  lacks not added. Listening set `samples/bl_music_bl1` (the recording and the model, open); heard by the owner 2026-12-16: "it's pretty good". Next is step 5, MAESTRO in one channel: reads of MAESTRO 2018 are in `scratch/maestro_reads` (run: the room's decay 1.9 s at 125 Hz-1 kHz falling to 1.15 s at 4-8 kHz, also from the late part of gaps alone; the floor coloured, +37 dB at 31-62 Hz to -11 dB at 8-12 kHz about white -74 dB, set by recorded file; the soft pedal down on 32 % of strikes, the sostenuto's latch needed for 0.01 %; no drift between MIDI and audio; the untrained Steinway 1.405 a cell on ten windows, 0.93 with a gain, the room and an octave colour; the ring freed for 30 steps takes 6 dB of the room's level). The owner
+  approved the design on 2026-12-16 and it is built and trained (`runs/spec_music2/mm1`, code in
+  `pianonn/spec_maestro.py`, `scripts/spec_maestro.py`): ten unseen windows of two pieces, beyond a draw 5.03 dB with
+  only gain, colour and room set, 0.95 trained, 0.56 with the note times searched in those windows; training stalled
+  at step 450-500. Left (run): the first 80 ms of a strike 0.9-1.9 dB, under 125 Hz 1.4, after releases 1.1-1.6, the
+  model about 0.5 dB loud. The early set was heard by the owner 2026-12-16: "It's actually quite impressive where we've
+  got. Though yeah, some notes don't sound quite right"; the final set `samples/mm1` 2026-12-17: "I can only say that it's not 100% the same". Next
+  (the owner): mend the faults left, at most 5 hours, "Then we train again and evaluate".
 - **The order from here** (the owner, 2026-12-15): no polishing of the Steinway's music ("polishing steinway
   achieves little"): "we see if we can learn from music rather than individual notes and then move directly onto a
   very different piano (Blüthner exaggerated)"; "All these res on/off etc gotta go. only different piano is
