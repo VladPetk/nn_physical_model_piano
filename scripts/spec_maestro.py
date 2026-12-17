@@ -110,6 +110,7 @@ def piece_pauses(wait=2.5, least=1.0):
     return pickle.load(open(f, "rb"))
 
 
+LATE_HOLD = 0.0                  # brief_room.txt 3 (switches(): late_hold=)
 FLOOR_PIECE = False              # (2026-12-17, brief_faults F3, the designer's yes) the floor under 125 Hz from each piece's own pauses (above 177 Hz the file's, between them a blend); False: the file's, as mm1
 FP_LO, FP_HI, FP_LEAST = 125.0, 177.0, 4.0                                                 # Hz, Hz, s of pauses a piece needs (else the file's)
 
@@ -304,6 +305,10 @@ def switches(o, log=None):
             P.LR[k] = P.LR[k] * float(o["tune_lr"])
     if "sd_dec" in o:
         sh.SD["h.dec"] = float(o["sd_dec"])
+    sh.ROOM_FADES = tuple(float(x) for x in o["room_fades"].split(",")) if o.get("room_fades") else None      # brief_room.txt 1: the room a bank of fades
+    globals()["LATE_HOLD"] = float(o.get("late_hold", 0.0))                                   # brief_room.txt 3: what all keys' late strike noise 10 dB up costs a cell (0: off); its sd set in cmd_more
+    if log:
+        log(f"   the room's fades {sh.ROOM_FADES or 'one, as mm2'} (s of T60), the late strike noise held {LATE_HOLD or 'no'} (a cell for 10 dB up)")
     if log:
         log(f"   the switches: the note times' uncertainty {1e3 * sh.JITTER:.1f} ms, the neighbours' prior {sh.NEIGHBOURS}, the room's decay prior sd {sh.SD['h.dec']}, the damper's law free {sh.FREE_LAW} (sd {sh.SD['l.law']} dB), the ring held {sh.RING_HOLD}, its gap with a gradient {sh.GAP_GRAD}, its pairs from the tuning {sh.RING_TUNING or 'as tuned'}, its free decay {sh.RING_DECAY or 'its own numbers'}, the floor by piece {FLOOR_PIECE}, the tuning's steps {P.LR['x.cents']} cents, {P.LR['x.strc']} log")
 
@@ -365,13 +370,14 @@ def exact_room(s, m):
         E += R.levels(Er)
         R.gr = had
         H = s.hall
-        Y = sh.tail_of(g, E, H.rate(m), H.level(m))
+        Y = sh.tail_of(g, E, *sh.room_fades(m, g.fc))
         at = torch.as_tensor(g.base[gr.fi] + gr.ci * (gr.hop // g.hop)[gr.fi], device=gr.dev)
         return E[at], Y[at]
 
 
 def cmd_check(o, log):
     """The hall against the exact tail, and the render against the expected levels, on two windows."""
+    switches(o, log)
     S, dev = begin(), torch.device("cuda")
     log(f"== check ({J.F.now()}) ==")
     for i, f in enumerate(S.floors):
@@ -380,7 +386,12 @@ def cmd_check(o, log):
     R3 = dict(col=np.interp(np.log2(sh.COL_F), np.log2([62, 187, 375, 750, 1500, 3000, 6000]), [-11, -7, -1, -2, 0, 2, 1]))      # about what R3 read: levels like the recording's
     with torch.no_grad():
         m.h["col"][:] = torch.as_tensor(R3["col"], device=dev)
-        m.h["lev"][:] = float(o.get("lev", 0.0))
+        if "bank" in m.h:                                                                  # the bank nearest a run's one fade (room_from=RUN/FILE), as cmd_more starts it
+            z = torch.load(OUT + o["room_from"] + ".pt", weights_only=False)
+            m.h["bank"][:] = torch.as_tensor(sh.bank_start(z["t"]["h.lev"].numpy(), z["t"]["h.dec"].numpy(), sh.ROOM_FADES), device=dev)
+            log(f"   the bank from {o['room_from']}: " + room_line(m))
+        else:
+            m.h["lev"][:] = float(o.get("lev", 0.0))
     ws = [(pid((17, 4)), 600.0, 0.0, 30.0), (pid((19, 4)), 300.0, 0.0, 30.0)]
     for w in ws:
         s = S.song(w).to(dev).place(m)
@@ -435,8 +446,8 @@ def render_check(S, s, m, n, log):
 
 # ---------------------------------------------------------------- the training
 
-LRH = {"l.": 0.2, "h.gain": 0.2, "h.col": 0.15, "h.fl": 0.03, "h.ln": 0.05, "h.lev": 0.1, "h.rk": 0.05, "h.dec": 2e-3, "h.cents": 0.03, "h.vel": 0.2, "h.sq": 0.02, "h.damp": 0.02, "sf.late": 0.2, "n.gain": 0.0}      # n.gain: the files' gains in its place
-SHARED = ("h.gain", "h.col", "h.lev", "h.fl", "h.ln", "h.vel", "h.sq", "h.dec", "x.spd")
+LRH = {"h.bank": 0.1, "l.": 0.2, "h.gain": 0.2, "h.col": 0.15, "h.fl": 0.03, "h.ln": 0.05, "h.lev": 0.1, "h.rk": 0.05, "h.dec": 2e-3, "h.cents": 0.03, "h.vel": 0.2, "h.sq": 0.02, "h.damp": 0.02, "sf.late": 0.2, "n.gain": 0.0}      # n.gain: the files' gains in its place
+SHARED = ("h.bank", "h.gain", "h.col", "h.lev", "h.fl", "h.ln", "h.vel", "h.sq", "h.dec", "x.spd")
 P.LR.update(LRH)
 clock = lambda: time.strftime("%H:%M")
 
@@ -537,7 +548,8 @@ class Run:
         m, S, dev = self.m, self.S, self.S.dev
         with torch.no_grad():
             for k, v in z["t"].items():
-                m.t[k].copy_(v.to(dev))
+                if k in m.t:                                                               # (h.lev and h.dec of a save from before the bank: brief_room.txt)
+                    m.t[k].copy_(v.to(dev))
         for q in ("at0", "h0", "sf0"):                                                     # (a number that the save does not know yet stays at its start)
             setattr(m, q, getattr(m, q) | {k: v.to(dev) for k, v in z[q].items()})
         m.net0, m.tunable = z["net0"].to(dev), z["tunable"]
@@ -630,7 +642,8 @@ class Run:
         m, r = self.m, lambda v, n=1: np.round(v.detach().cpu().numpy(), n).tolist()
         d = lambda k: (m.t[k] - m.at0[k]).detach()
         d4 = 10 / math.log(10)
-        return (f"gain {r(m.h['gain'])}; colour {r(m.h['col'])}; room {r(m.h['lev'])} dB, its decay x {r(torch.exp(m.h['dec']), 2)}, by key sd {float(m.h['rk'].std()):.2f}; velocity {r(m.h['vel'])}; soft depth to the power "
+        room = room_line(m) if "bank" in m.h else f"room {r(m.h['lev'])} dB, its decay x {r(torch.exp(m.h['dec']), 2)}"
+        return (f"gain {r(m.h['gain'])}; colour {r(m.h['col'])}; {room}; the room by key sd {float(m.h['rk'].std()):.2f}; velocity {r(m.h['vel'])}; soft depth to the power "
                 f"{math.exp(float(m.h['sq'])):.2f}, soft by key sd {float((m.sf['key'] - m.sf0['sf.key']).std()):.2f}, by partial {float((m.sf['part'] - m.sf0['sf.part']).std()):.2f} dB, its late part {float(m.sf['late'].mean()):+.2f} (sd {float(m.sf['late'].std()):.2f}) dB; damper x {math.exp(float(m.x['spd'])):.2f}; "
                 f"the ring's pairs {d4 * float(d('ring.rg') + d('ring.rk').mean()):+.1f} dB, knock {d4 * float(d('ring.kg') + d('ring.kk').mean()):+.1f}, free decay x {math.exp(float(m.ring['rdg'][0])):.2f}; on damped strings intake x {math.exp(float(m.h['damp'][0])):.2f}, decay x {math.exp(float(m.h['damp'][1])):.2f}")
 
@@ -748,6 +761,68 @@ class Run:
                         log(f"      stalled: the last {k * every} steps lowered the stall windows by {gain:.5f}, {100 * gain / min(vs[:-k]):.1f} % (the reads' wobble {wob:.5f}): the leg ends")
                         return "stall"
         return "steps"
+
+
+def room_line(m):
+    """The bank's levels by fade (dB at ROOM_F) and its total and T30-ish by knot."""
+    b = m.h["bank"].detach().cpu().numpy()
+    tot = 10 * np.log10((10 ** (b / 10)).sum(0))
+    return (f"the room's fades {list(sh.ROOM_FADES)} s, dB at {sh.ROOM_F.astype(int).tolist()} Hz: " + " | ".join(" ".join(f"{x:+.1f}" for x in q) for q in b) + "; their sum " + " ".join(f"{x:+.1f}" for x in tot))
+
+
+def reset_room(R, z, z1, log):
+    """brief_room.txt 1-3 at the start of a run (from z, the save it goes on from; z1: mm1/stage1's): the bank nearest z's one fade; the dampers at z1's (the contact, the clock, the law's per-partial
+    scale, the law's tables at the Steinway's, the context network's output on the damper's clock); the notes' noise at z1's (the strike head's noise rows and the tables' noise part at z1's, the tables taking what the key vectors' move leaves); the late noise's centre; their optimiser state let go."""
+    m, S = R.m, R.S
+    new = []
+    with torch.no_grad():
+        if "bank" in m.h:
+            b = sh.bank_start(z["t"]["h.lev"].cpu().numpy(), z["t"]["h.dec"].cpu().numpy(), sh.ROOM_FADES)
+            m.h["bank"].copy_(torch.as_tensor(b, device=S.dev))
+            m.h0["bank"] = m.h["bank"].detach().clone()
+            new.append("h.bank")
+            log(f"   the bank nearest {z['t']['h.lev'].numpy().round(2).tolist()} dB, decay x {np.exp(z['t']['h.dec'].numpy()).round(2).tolist()}: " + room_line(m))
+        if z1 is None:
+            return
+        for q in ("x.z", "x.tilt", "x.key", "x.spd", "x.spk", "pp.dmp"):
+            m.t[q].copy_(z1["t"][q].to(m.t[q]))
+            new.append(q)
+        for q, v in getattr(m, "law0", {}).items():                                       # the Steinway's law (stage1 had it fixed)
+            m.t[q].copy_(v)
+            new.append(q)
+        H, o = sh.m2.HID, None
+        a = len(m.t["net.net"]) - 3 * H - 3                                                # the last layer: [3, HID] then 3; its third row and bias the damper's clock (psi)
+        m.t["net.net"][a + 2 * H:a + 3 * H].copy_(z1["t"]["net.net"][a + 2 * H:a + 3 * H].to(m.t["net.net"]))
+        m.t["net.net"][a + 3 * H + 2].copy_(z1["t"]["net.net"][a + 3 * H + 2].to(m.t["net.net"]))
+        new.append("net.net")
+        keys = m.keys
+        O2 = sh.noise_out(m.nums, keys)
+        names = [q for q in m.t if q.startswith("n.") or q.startswith("r.s")]
+        was = {q: m.t[q].detach().clone() for q in names}
+        for q in names:
+            m.t[q].copy_(z1["t"][q].to(m.t[q]))
+        O1 = sh.noise_out(m.nums, keys)
+        L1 = sh.noise_out(m.nums, keys, late=True)
+        for q in names:
+            m.t[q].copy_(was[q])
+        M = m.nums.M
+        a0, b0 = 2 + 2 * M, 2 + 2 * M + O1.shape[2]
+        for q in ("n.strike_w", "n.strike_b"):                                             # the strike head's noise rows at stage1's (they make nothing else; the tables' prior is about 0, so the
+            m.t[q][a0:b0].copy_(z1["t"][q][a0:b0].to(m.t[q]))                             # tables alone would cost it 637,321 against 19,639 so: scratch/room/noise_reset.py)
+            new.append(q)
+        for k in keys:
+            m.nums.r["s" + str(k)][:, a0:b0] = z1["t"]["r.s" + str(k)][:, a0:b0].to(m.nums.r["s" + str(k)])
+        O3 = sh.noise_out(m.nums, keys)
+        for i, k in enumerate(keys):                                                       # what the key vectors' move leaves: the tables
+            m.nums.r["s" + str(k)][:, a0:b0] += (O1[i] - O3[i])
+            new.append("r.s" + str(k))
+        d = float((sh.noise_out(m.nums, keys) - O1).abs().max())
+        m.at0["late.ns"] = L1.detach().clone()
+        log(f"   reset to {z1['step']} of mm1/stage1: the dampers {[q for q in new if not q.startswith(('r.', 'l.'))]}, the law's {sum(q.startswith('l.') for q in new)} tables, "
+            f"the noise of {len(keys)} keys through the strike head's noise rows and the tables (moved by {10 * float((O1 - O2).abs().mean()):.2f} dB on average, {10 * float((O1 - O2).abs().max()):.1f} at most; the tables take {10 * float((O1 - O3).abs().mean()):.2f} dB of it; "
+            f"after it {10 * d:.4f} dB from stage1's at the tables' velocities)")
+    for q in new:
+        R.opt.state.pop(m.t[q], None)
 
 
 def wobble(v):
@@ -1545,6 +1620,8 @@ def cmd_more(o, log):
         y = torch.load(f"{OUT}{o['from']}.pt", weights_only=False)
         R.load(y)
         R.step, R.stage, R.hist, R.reads, R.doing, R.extra = 0, 0, [], [], None, dict(R.extra, late=True, early=True, late_soft=True)
+        for q in ("frozen", "leg", "checked"):                                             # the other run's own legs and freeze (by its step numbers) are not this run's
+            R.extra.pop(q, None)
         with torch.no_grad():
             if o.get("ring_from"):                                                         # the ring's numbers and h.damp from another save (the designer: mm1's stage4.pt, the ring learnt while its
                 y4 = torch.load(f"{OUT}{o['ring_from']}.pt", weights_only=False)          # coincidences were intact), which are also their priors' centres; frozen for the first ring_freeze steps
@@ -1575,15 +1652,22 @@ def cmd_more(o, log):
                 for k in ("x.cents", "x.strc"):
                     m.t[k].copy_(torch.stack([torch.load(f"{OUT}{o['from'].split('/')[0]}/{f}", weights_only=False, map_location="cpu")["t"][k] for f in fs]).mean(0).to(m.t[k]))
                 log(f"   the tuning at the mean of {len(fs)} reads ({fs[0]} .. {fs[-1]})")
+        if o.get("reset") or sh.ROOM_FADES:
+            reset_room(R, y, torch.load(f"{OUT}{o['reset']}.pt", weights_only=False) if o.get("reset") else None, log)
         if small is not None:
             R.train, R.stall = [R.train[j] for j in small], R.stall[:2]
         log(f"== more ({J.F.now()}): {json.dumps(o)}; from {o['from']}.pt (its step {y['step']}); {len(R.train)} windows, {len(R.stall)} for the stall; priors {m2.PRIOR_SD | SD_T | sh.SD} ==")
+    if LATE_HOLD:                                                                          # the late noise's sd: all its knots 10 dB up cost LATE_HOLD a cell
+        n = int(m.at0["late.ns"].numel())
+        sh.LATE_SD = math.sqrt(n * 100 / 2 / (LATE_HOLD * R.wall()))
+        log(f"   the late strike noise held: {n} numbers, sd {sh.LATE_SD:.3f} dB (10 dB up on all costs {LATE_HOLD} a cell; the weight of the training windows {R.wall():.4g})")
     R.make(remap=True)
     if not R.reads:
         v0 = R.read([])
         R.reads.append(v0)
         R.save("best")
         R.save()
+        R.save("read0")
         log(f"   the stall windows at the start, the mends on: {v0:.5f}")
     k = int(R.extra.get("leg", 0))
     while True:
@@ -1597,7 +1681,7 @@ def cmd_more(o, log):
             if best >= float(o["check"]):
                 log(f"!! the stall windows not under {float(o['check']):.4f} by step 200 (best {best:.5f}): going on, as the designer asks")
                 open(f"{OUT}{RUN}/check200.txt", "w").write(f"not under {o['check']} by step 200: best {best:.5f}\n")
-        why = R.leg(50 if k == 0 else 150, f"leg {k}", stall=True, until=until, after=int(o.get("stall_after", 0)))       # (the first 50 steps so that a leg ends at step 200, where check is read)
+        why = R.leg(50 if k == 0 else 150, f"leg {k}", stall=True, until=until, after=int(o.get("stall_after", 0)), every=int(o.get("every", 50)))       # (the first 50 steps so that a leg ends at step 200, where check is read)
         k += 1
         R.extra["leg"] = k
         R.doing = None
@@ -1620,7 +1704,8 @@ def set_state(S, m, z):
     """The session and the numbers as a saved state has them (the times of the held-out windows aside)."""
     with torch.no_grad():
         for k, v in z["t"].items():
-            m.t[k].copy_(v.to(S.dev))
+            if k in m.t:
+                m.t[k].copy_(v.to(S.dev))
         for k, v in getattr(m, "law0", {}).items():                                       # a save without the freed law (FREE_LAW): the Steinway's
             if k not in z["t"] and k in m.t:
                 m.t[k].copy_(v)

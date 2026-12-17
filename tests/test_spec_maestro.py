@@ -632,3 +632,43 @@ def test_with_every_key_untuned_the_ring_s_pairs_from_the_start_change_nothing(s
             m.x["cents"].copy_(c0); m.x["strc"].copy_(s0)
         s.place(m)
         m.net = net
+
+
+def test_the_bank_of_fades_on_the_grid_is_the_exact_tail_of_each_fade_added():
+    """brief_room.txt 1: the hall's product in frequency with a bank of fades against tail_of summed over the fades, cell by cell on the ring's grid (no filter spread); the energy the room adds is the
+    sum of the levels; and the bank's start from one fade keeps that fade's total within half a dB and its energy curve within 1.5 dB over its first 20 dB."""
+    old = sh.ROOM_FADES
+    try:
+        sh.ROOM_FADES = (0.25, 0.5, 1.0, 2.0, 4.0)
+        nf, nt = 4, 900
+        fc = np.array([150.0, 700.0, 2500.0, 7000.0])
+        rng = np.random.default_rng(3)
+        bank = torch.as_tensor(rng.uniform(-14, -4, (5, len(sh.ROOM_F))), dtype=F64)
+        m = types.SimpleNamespace(h=dict(bank=bank), dev=CPU)
+        L = torch.as_tensor(rng.exponential(1.0, (nf, nt)) * (rng.random((nf, nt)) < 0.05), dtype=F64)
+        L[:, 400:] = 0
+        H = sh.Hall.__new__(sh.Hall)
+        H.s = types.SimpleNamespace(gr=types.SimpleNamespace(fc=fc))
+        H.g = dict(sd=torch.zeros(nf, dtype=F64))
+        H.dry = lambda *a: L
+        Y = H.grid(m, None, None, None)
+        h = m2.RDT
+        gr = types.SimpleNamespace(hop=np.full(nf, h), ncell=np.full(nf, nt), base=np.arange(nf) * nt)
+        X = sh.tail_of(gr, L.reshape(-1), *sh.room_fades(m, fc)).reshape(nf, nt)
+        k = X > 1e-6 * X.max()
+        assert float((Y[k] / X[k] - 1).abs().max()) < 1e-6
+        r, lv = sh.room_fades(m, fc)
+        assert torch.allclose(H.level(m), lv.sum(0)) and r.shape == (5, nf)
+        assert abs(float(X.sum(1)[0] / L.sum(1)[0]) / float(lv.sum(0)[0]) - 1) < 1e-3       # all of the tail is in: the room adds the levels' sum
+        lev, dec = np.full(7, -4.0), np.array([-0.23, -0.25, -0.19, -0.09, -0.15, -0.19, 0.17])
+        b = sh.bank_start(lev, dec, sh.ROOM_FADES)
+        tot = 10 ** (b / 10)
+        assert (b >= lev[None] - 20 - 1e-6).all()                                         # no fade under 20 dB below the band's total
+        rb = 6 * math.log(10) / np.array(sh.ROOM_FADES)
+        for j, f in enumerate(sh.ROOM_F):
+            r0 = 6 * math.log(10) / (np.interp(np.log2(f), np.log2(sh.DECAY_F), sh.DECAY_T) * math.exp(dec[j]))
+            t = np.arange(0, 20 / 4.343 / r0, 0.01)
+            e0, e1 = 10 ** (lev[j] / 10) * r0 * np.exp(-r0 * t), (tot[:, j, None] * rb[:, None] * np.exp(-rb[:, None] * t[None])).sum(0)
+            assert np.abs(10 * np.log10(e1 / e0)).max() < 1.5 and abs(10 * np.log10(tot[:, j].sum()) - lev[j]) < 0.5, (f, np.abs(10 * np.log10(e1 / e0)).max())
+    finally:
+        sh.ROOM_FADES = old

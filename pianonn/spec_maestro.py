@@ -29,8 +29,42 @@ ROOM_F = np.array([125, 250, 500, 1000, 2000, 4000, 8000], float)               
 DECAY_F = np.array([187.5, 375, 750, 1500, 3000, 6000], float)                           # Hz, the octaves' middles, and the decays read there (s of T60; scratch/maestro_reads/f.txt)
 DECAY_T = np.array([1.90, 1.90, 1.90, 1.75, 1.60, 1.15])
 VEL_K = np.array([10, 30, 45, 60, 75, 95, 127], float)                                    # MIDI velocities: the mapping's knots
-SD = {"h.gain": 30.0, "h.col": 8.0, "h.col2": 3.0, "h.fl": 1.5, "h.ln": 3.0, "h.lev": 3.0, "h.lev2": 2.0, "h.rk": 2.0, "h.dec": 0.05, "h.cents": 3.0, "h.vel": 8.0, "h.vel2": 4.0,
+SD = {"h.bank": 6.0, "h.bank2": 2.0, "h.gain": 30.0, "h.col": 8.0, "h.col2": 3.0, "h.fl": 1.5, "h.ln": 3.0, "h.lev": 3.0, "h.lev2": 2.0, "h.rk": 2.0, "h.dec": 0.05, "h.cents": 3.0, "h.vel": 8.0, "h.vel2": 4.0,
       "h.sq": 0.4, "h.damp": 0.2, "l.law": 3.0}                # the priors' sds (rk and lev the brief's, the rest mine): dB, cents, velocity units, logs; a "2": of the second differences between knots
+                                                                                          # (h.bank, h.bank2: the designer's, brief_room.txt 1)
+ROOM_FADES = None                # (2026-12-17, brief_room.txt; the owner approved it) T60s (s), e.g. (0.25, 0.5, 1, 2, 4): the room a bank of fixed fades, each with its own level at ROOM_F (h.bank
+                                 # [fades, ROOM_F], dB over the direct sound) in place of the one fade's level and decay (h.lev, h.dec). None: one fade, as mm1 and mm2
+
+
+def room_fades(m, f):
+    """(rates [fades, len(f)] 1 / s of power, levels [fades, len(f)] power over the direct sound) of the room at the frequencies f (numpy), torch on m's device, with the gradient. One fade (ROOM_FADES
+    None): its decay from DECAY_T times exp(-h.dec), its level h.lev."""
+    f = np.asarray(f, float)
+    if "bank" in m.h:
+        r = torch.as_tensor(6 * LN10 / np.asarray(ROOM_FADES, float), dtype=F64, device=m.h["bank"].device)[:, None].expand(-1, len(f))
+        return r, torch.stack([torch.exp(curve(b, f, ROOM_F) * (LN10 / 10)) for b in m.h["bank"]])
+    base = np.interp(np.log2(np.maximum(f, 1)), np.log2(DECAY_F), DECAY_T)
+    r = 6 * LN10 / torch.as_tensor(base, dtype=F64, device=m.h["dec"].device) * torch.exp(-curve(m.h["dec"], f, ROOM_F))
+    return r[None], torch.exp(curve(m.h["lev"], f, ROOM_F) * (LN10 / 10))[None]
+
+
+def bank_start(lev, dec, fades, floor=-20.0, dt=0.01, down=20.0):
+    """[fades, ROOM_F] dB: the bank nearest one fade (lev, dec at ROOM_F, as h.lev and h.dec) knot by knot: least squares in dB on the energy curve r L exp(-r t), every 10 ms from 0 to where it is `down` dB down (20: where the fit is within a dB; further down
+    the fades held at `floor` (brief_room.txt) keep it louder than the one fade: +3.5 dB at 30 dB down, +15 at 60, with mm2's room); no fade under `floor` dB below the knot's total (a bound on each level: a level that starts at nothing has no gradient)."""
+    from scipy.optimize import least_squares
+    rb = 6 * LN10 / np.asarray(fades, float)
+    out = np.zeros((len(fades), len(ROOM_F)))
+    for j, f in enumerate(ROOM_F):
+        r0 = 6 * LN10 / (float(np.interp(np.log2(f), np.log2(DECAY_F), DECAY_T)) * math.exp(float(dec[j])))
+        L0 = 10 ** (float(lev[j]) / 10)
+        t = np.arange(0, down / 10 * LN10 / r0, dt)
+        e = 10 * np.log10(L0 * r0) - 10 * math.log10(math.e) * r0 * t
+        miss = lambda x: 10 * np.log10((10 ** x[:, None] * rb[:, None] * np.exp(-rb[:, None] * t[None])).sum(0)) - e
+        lo = np.full(len(fades), math.log10(L0) + floor / 10)
+        x0 = np.maximum(np.log10(L0 / len(fades)) + np.zeros(len(fades)), lo + 1e-6)
+        x = least_squares(miss, x0, bounds=(lo, np.full(len(fades), math.log10(L0) + 1))).x
+        out[:, j] = 10 * x
+    return out
 
 
 def hats(x, knots):
@@ -331,23 +365,25 @@ class Hall:
         return L + s.noise.cb @ self.noises(noise, ews + [sk.new_ones(len(q[0])) for q in noise[len(ews):]])
 
     def rate(self, m):
-        """[nf] 1 / s: the tail's decay of power."""
-        fc = self.s.gr.fc
-        base = np.interp(np.log2(np.maximum(fc, 1)), np.log2(DECAY_F), DECAY_T)
-        return 6 * LN10 / torch.as_tensor(base, dtype=F64, device=self.s.gr.dev) * torch.exp(-curve(m.h["dec"], fc, ROOM_F))
+        """[fades, nf] 1 / s: each fade's decay of power."""
+        return room_fades(m, self.s.gr.fc)[0]
 
     def level(self, m):
-        """[nf] the room over the direct sound, power."""
-        return torch.exp(curve(m.h["lev"], self.s.gr.fc, ROOM_F) * (LN10 / 10))
+        """[nf] the room over the direct sound, power: the sum of the fades' levels."""
+        return room_fades(m, self.s.gr.fc)[1].sum(0)
 
     def grid(self, m, p, noise, E):
         """[nf, nt] the room's level on the grid: the dry level spread as the filter's window spreads it, then the tail (both as one product in frequency)."""
         L = self.dry(m, p, noise, E)
         n, dt = 1 << int(math.ceil(math.log2(2 * L.shape[1]))), RDT / SR
         om = ev.TWO_PI * torch.fft.rfftfreq(n, dt, device=L.device, dtype=F64)
-        a = torch.exp(-self.rate(m)[:, None] * dt)
-        K = (1 - a) / (1 - a * torch.polar(torch.ones_like(om), -om * dt)[None]) * torch.exp(-(om[None] * self.g["sd"][:, None]) ** 2 / 2)      # the tail's weights: their sum is 1
-        return torch.fft.irfft(torch.fft.rfft(L, n, dim=1) * K, n, dim=1)[:, :L.shape[1]].clamp(min=0) * self.level(m)[:, None]
+        z = torch.polar(torch.ones_like(om), -om * dt)[None]
+        K = 0.0
+        for r, k in zip(*room_fades(m, self.s.gr.fc)):                                      # each fade's weights (their sum 1) times its level: one product in frequency for all
+            a = torch.exp(-r[:, None] * dt)
+            K = K + k[:, None] * (1 - a) / (1 - a * z)
+        K = K * torch.exp(-(om[None] * self.g["sd"][:, None]) ** 2 / 2)
+        return torch.fft.irfft(torch.fft.rfft(L, n, dim=1) * K, n, dim=1)[:, :L.shape[1]].clamp(min=0)
 
     def __call__(self, m, p, Q, noise, E):
         y, R, fi = self.grid(m, p, noise, E), self.s.ring, self.g["fi"]
@@ -359,7 +395,9 @@ class Hall:
 
 
 def tail_of(gr, E, rate, level):
-    """[ntot] the same tail run over every cell of a level E [ntot] (the hall's known answer; rate, level [nf])."""
+    """[ntot] the same tail run over every cell of a level E [ntot] (the hall's known answer; rate, level [nf]; or [fades, nf]: the fades' tails added)."""
+    if rate.dim() == 2:
+        return sum(tail_of(gr, E, r, k) for r, k in zip(rate, level))
     out = torch.zeros_like(E)
     for h in np.unique(gr.hop):
         F_ = np.nonzero(gr.hop == h)[0]
@@ -385,6 +423,9 @@ class Numbers(m2.Numbers):
         z = lambda *n: torch.zeros(*n, dtype=F64, device=dev)
         self.h = dict(gain=z(len(floors)), col=z(len(COL_F)), fl=z(len(floors), len(FL_F)), ln=z(len(floors), nl), lev=z(len(ROOM_F)) + lev, dec=z(len(ROOM_F)), rk=z(len(keys_all)),
                       cents=z(len(floors)), vel=z(len(VEL_K)), sq=z(1), damp=z(2))
+        if ROOM_FADES:                                                                     # the bank in place of the one fade (each fade at lev less its share)
+            del self.h["lev"], self.h["dec"]
+            self.h["bank"] = z(len(ROOM_FADES), len(ROOM_F)) + lev - 10 * math.log10(len(ROOM_FADES))
         super().__init__(nums, keys_all, ring, dev, another=True)
 
     def leaves(self):
@@ -436,6 +477,8 @@ class Numbers(m2.Numbers):
             out = out + self.law_neighbours(S, *NEIGHBOURS)
         if RING_HOLD:
             out = out + self.ring_hold(RING_HOLD)
+        if LATE_SD:
+            out = out + self.late_prior()
         for q, v in self.sf0.items():                                                      # held at what the single notes and the earlier music gave, not at nothing
             out = out + ((((self.t[q] - v) / S[q]) ** 2).sum() - ((self.t[q] / S[q]) ** 2).sum()) / 2
         for q, v in self.h.items():
@@ -444,6 +487,13 @@ class Numbers(m2.Numbers):
                 out = out + ((torch.diff(v - self.h0[q], 2) / S[f"h.{q}2"]) ** 2).sum() / 2
         return out
 
+
+    def late_prior(self):
+        """LATE_SD > 0 (brief_room.txt 3): every key's strike noise at its knots from LATE_FROM s on, at the tables' velocities, held at at0["late.ns"] (dB) by LATE_SD dB."""
+        if not LATE_SD or "late.ns" not in getattr(self, "at0", {}):
+            return 0.0
+        d = 10.0 * (noise_out(self.nums, self.keys, late=True) - self.at0["late.ns"])
+        return (d ** 2).sum() / LATE_SD ** 2 / 2
 
     def ring_hold(self, f):
         """The ring's numbers held at their start by f x their sds (m2.RING_SD; RING_SD_MORE for those it gave none), m2's own prior on them taken out."""
@@ -507,6 +557,26 @@ class Numbers(m2.Numbers):
             dX = dX[order].double()
             out = out + term(dX, torch.ones_like(dX), S["n.ek"])
         return out
+
+
+LATE_SD = 0.0                    # dB (2026-12-17, brief_room.txt 3, the designer): > 0, the strike noise's late knots held at their start (Numbers.late_prior); 0: off, as mm2
+LATE_FROM = 0.064                # s: the knots held
+
+
+def noise_out(nums, keys, late=False):
+    """[keys, FV, NB * (NKS + NKU)] the notes' network and tables' noise outputs (network units, 10 dB; strike's then key-up's) of every key at the tables' velocities (where the tables are exact), with
+    the gradient; late: [keys, FV, NB, the strike's knots from LATE_FROM on] only."""
+    M, ki = nums.M, torch.as_tensor([nums.kix[k] for k in keys], device=nums.dev)
+    a, b = 2 + 2 * M, 2 + 2 * M + sg.NB * (sg.NKS + sg.NKU)
+    o = []
+    for j, v in enumerate(sg.FV):
+        vf = torch.as_tensor(sg.vel_feats([float(v)] * len(keys)), dtype=F32, device=nums.dev)
+        o.append(nums.strike(torch.cat([nums.ek[ki], vf], 1)).double()[:, a:b] + torch.stack([nums.r["s" + str(k)][j, a:b] for k in keys]))
+    o = torch.stack(o, 1)
+    if not late:
+        return o
+    ks = sg.NOISE_KS[1:-1] >= LATE_FROM - 1e-9
+    return o[..., :sg.NB * sg.NKS].reshape(len(keys), len(sg.FV), sg.NB, sg.NKS)[..., torch.as_tensor(ks, device=nums.dev)]
 
 
 FREE_LAW = False                 # (2026-12-17, brief_faults F4) the damper's law of each damped key (dB at the damper's clock knots, per hold and partial; spec_gen's ldb tables, read from the Steinway's takes)
@@ -597,11 +667,10 @@ class Even:
         self.h = np.stack(tails)
         self.L = self.h.shape[1] // self.BIN
         c = np.sqrt(sg.NOISE_EDGES[:-1] * sg.NOISE_EDGES[1:])
-        base = np.interp(np.log2(c), np.log2(DECAY_F), DECAY_T)
-        r = 6 * LN10 / base * np.exp(-curve(m.h["dec"].detach(), c, ROOM_F).cpu().numpy())
-        k = 10 ** (curve(m.h["lev"].detach(), c, ROOM_F).cpu().numpy() / 10)
+        with torch.no_grad():
+            r, k = (q.cpu().numpy() for q in room_fades(m, c))                              # [fades, bands]
         e = np.arange(self.L + 1) * self.BIN / SR
-        self.p = k[:, None] * (np.exp(-r[:, None] * e[:-1]) - np.exp(-r[:, None] * e[1:]))  # [bands, bins] the room's expected power in every bin
+        self.p = (k[:, :, None] * (np.exp(-r[:, :, None] * e[:-1]) - np.exp(-r[:, :, None] * e[1:]))).sum(0)      # [bands, bins] the room's expected power in every bin
         self.t = np.arange(self.h.shape[1]) / SR
 
     def fields(self, f, rate, a, kw):
@@ -828,19 +897,24 @@ class Song(m2.Song):
             y = y + np.fft.irfft(np.fft.rfft(z, n) * np.fft.rfft(h, n), n)[:len(y)]
         return y + self.hiss(m, rng) if floor else y
 
-    def tail(self, m, rng, length=2.6):
-        """[n] one random tail: in each third-octave band white noise whose variance falls as the band's power decay, its energy the room's level there."""
-        n = int(length * SR)
+    def tail(self, m, rng, length=2.6, most=5.0):
+        """[n] one random tail: in each third-octave band white noise whose variance falls as the band's power decay (the fades' added), its energy the room's level there. With a bank (ROOM_FADES)
+        it is longer than `length` until what is cut is 60 dB under its start in every band, at most `most` s."""
+        c = np.sqrt(sg.NOISE_EDGES[:-1] * sg.NOISE_EDGES[1:])
+        with torch.no_grad():
+            r, k = (q.cpu().numpy() for q in room_fades(m, c))                              # [fades, bands]
+        dens = lambda t: (k * r * np.exp(-r * t)).sum(0)                                   # [bands] the power density at t
+        if "bank" in m.h:
+            while length < most and (dens(length) > 1e-6 * dens(0.0)).any():
+                length = min(length + 0.1, most)
+        n = int(round(length * SR))
         N = 1 << int(math.ceil(math.log2(2 * n)))
-        t, c = np.arange(n) / SR, np.sqrt(sg.NOISE_EDGES[:-1] * sg.NOISE_EDGES[1:])
+        t = np.arange(n) / SR
         G = sg.band_gains(np.fft.rfftfreq(N, 1 / SR))
-        base = np.interp(np.log2(c), np.log2(DECAY_F), DECAY_T)
-        r = 6 * LN10 / base * np.exp(-curve(m.h["dec"].detach(), c, ROOM_F).cpu().numpy())
-        k = 10 ** (curve(m.h["lev"].detach(), c, ROOM_F).cpu().numpy() / 10)
         out = np.zeros(n)
         for b in range(len(c)):
             x = np.fft.irfft(np.fft.rfft(rng.standard_normal(N)) * G[b], N)[:n]
-            out += x * np.sqrt(k[b] * r[b] / SR) * np.exp(-r[b] * t / 2)
+            out += x * np.sqrt((k[:, b, None] * r[:, b, None] / SR * np.exp(-r[:, b, None] * t[None])).sum(0))
         return out
 
     def hiss(self, m, rng):

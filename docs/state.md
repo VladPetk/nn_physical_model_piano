@@ -22,7 +22,11 @@ recording (the reset of 2026-11-11).
 ## 2. The direction (the owner, 2026-12-02; the rule on what is kept from Pianoteq corrected 2026-12-04)
 
 - **The target is MAESTRO's recorded Yamaha**: "if we get 95% close to the sound of the recorded Yamaha from the
-  MAESTRO dataset, that's amazing" (the owner).
+  MAESTRO dataset, that's amazing" (the owner). The piano, that is; its stereo image, microphones and room need not
+  be copied (the owner, 2026-12-17): "we don't necessarily want to just copy the stereo image of the maestro data.
+  Same with the mics and the room - those were there just to facilitate the training. If we can create realistic
+  stereo without learning it from maestro - power to us, right? Same with the room and the mics, if we now can modify
+  them - that's an advantage." What data stereo needs at all is the open question its design starts from.
 - **Each key's content starts from single notes** (the scaffold): its modes, strike pattern and attack. Pianoteq's
   takes are allowed ("we can also always employ Pianoteq for a warm start"); a real piano's recorded notes were
   proposed and the owner is open ("we can get a lot from just the individual notes").
@@ -246,8 +250,15 @@ recording (the reset of 2026-11-11).
   only gain, colour and room set, 0.95 trained, 0.56 with the note times searched in those windows; training stalled
   at step 450-500. Left (run): the first 80 ms of a strike 0.9-1.9 dB, under 125 Hz 1.4, after releases 1.1-1.6, the
   model about 0.5 dB loud. The early set was heard by the owner 2026-12-16: "It's actually quite impressive where we've
-  got. Though yeah, some notes don't sound quite right"; the final set `samples/mm1` 2026-12-17: "I can only say that it's not 100% the same". Next
-  (the owner): mend the faults left, at most 5 hours, "Then we train again and evaluate".
+  got. Though yeah, some notes don't sound quite right"; the final set `samples/mm1` 2026-12-17: "I can only say that it's not 100% the same".
+  Trained on twice more the same day (run; rows in `runs/README.md`). `mm2`, the faults mended: level with `mm1` by
+  ear ("I think I can't tell the difference. Tbh it's already very good"). `mm3`, the room a bank of five fixed fades
+  and the notes' late noise held at the start's: unseen music as `mm2` (0.3155 against 0.3156 a cell), the hiss of
+  the undamped top keys 3-24 dB lower 1.5-2 s after a strike, the owner's "Amazing". The music leaves nearly all of
+  the room in the 1 and 2 s fades. Left: after 640 ms slightly worse than `mm2` (1.25 / 1.86 against 0.99 / 1.66 dB
+  beyond a draw), stopped by the clock while still falling; key 24's damper slows to about half the Steinway's in all
+  three runs, the cause not known. Eight demonstrations of known piano behaviour: `samples/demos_mm3`
+  (`scratch/redesign/demos.py`). Next: stereo, its design first.
 - **The order from here** (the owner, 2026-12-15): no polishing of the Steinway's music ("polishing steinway
   achieves little"): "we see if we can learn from music rather than individual notes and then move directly onto a
   very different piano (Blüthner exaggerated)"; "All these res on/off etc gotta go. only different piano is
