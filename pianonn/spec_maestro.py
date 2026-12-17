@@ -30,7 +30,7 @@ DECAY_F = np.array([187.5, 375, 750, 1500, 3000, 6000], float)                  
 DECAY_T = np.array([1.90, 1.90, 1.90, 1.75, 1.60, 1.15])
 VEL_K = np.array([10, 30, 45, 60, 75, 95, 127], float)                                    # MIDI velocities: the mapping's knots
 SD = {"h.gain": 30.0, "h.col": 8.0, "h.col2": 3.0, "h.fl": 1.5, "h.ln": 3.0, "h.lev": 3.0, "h.lev2": 2.0, "h.rk": 2.0, "h.dec": 0.05, "h.cents": 3.0, "h.vel": 8.0, "h.vel2": 4.0,
-      "h.sq": 0.4, "h.damp": 0.2}                # the priors' sds (rk and lev the brief's, the rest mine): dB, cents, velocity units, logs; a "2": of the second differences between knots
+      "h.sq": 0.4, "h.damp": 0.2, "l.law": 3.0}                # the priors' sds (rk and lev the brief's, the rest mine): dB, cents, velocity units, logs; a "2": of the second differences between knots
 
 
 def hats(x, knots):
@@ -91,7 +91,7 @@ def tone_response(gr, f):
 class Window(m2.Window):
     """spec_music2.Window with each strike's MIDI velocity vel0 (vel: the mapped one its notes are made at), the soft pedal's value q0 (0..1) and its file's number."""
 
-    file, vel0, q0 = 0, None, None
+    file, vel0, q0, floor = 0, None, None, None
     tint = col = None
 
 
@@ -99,7 +99,7 @@ class Ring(m2.Ring):
     """The ring driven by the uncoloured sound; on damped strings at the start's numbers (n0, ctx0: Song.place) but for two factors of the whole piano (damp [2]: the logs of the one on what a damped string
     takes in and of the one on how fast it dies), under a tight prior."""
 
-    n0 = ctx0 = damp = None
+    n0 = ctx0 = damp = pdec = None
 
     def powers(self, p, every=False, raw=False):
         """raw: without the recording's colour and gain (w.col [R], dB)."""
@@ -114,7 +114,12 @@ class Ring(m2.Ring):
         rho = self.release(nums)[self.kof_t]
         v = torch.exp(x["spd"] + x["spk_all"])[self.kof_t]
         rho = rho * v + 2 * rb * (1 - v.clamp(max=1.0))
-        free = 2 * rb * torch.exp(n["rdg"][0] + n["rdk"][self.kof_t, 0])
+        if RING_DECAY == "own":                                                            # a string ringing with its damper off dies as when struck (its partial's own rate)
+            free = 2 * rb
+        elif RING_DECAY == "string":                                                       # ... and by the factor the strikes learn on it (pp.dec, set by Song.place, no gradient from here)
+            free = 2 * rb * self.pdec
+        else:
+            free = 2 * rb * torch.exp(n["rdg"][0] + n["rdk"][self.kof_t, 0])
         one = dict(intake=1.0, decay=1.0)
         c1, c0 = ctx or one, self.ctx0 or one
         fi, fd = (1.0, 1.0) if self.damp is None else torch.exp(self.damp)
@@ -125,10 +130,14 @@ class Ring(m2.Ring):
             c = self.use
             b = self.pb[c]
             S = self.powers(p, raw=True)
+            gap = self.gap[c]
+            if GAP_GRAD and "cents_all" in x:                                              # the gap at the present tuning, with its gradient (the pairs as place() chose them)
+                f = torch.as_tensor(self.f0, dtype=F64, device=self.dev) * m2.tuned(x["cents_all"][self.kof_t], x["strc_all"][self.kof_t], self.pn, self.pB)
+                gap = (f[self.pa[c]] - f[b]).abs()
 
             def way(n):
                 ls = n["rg"] + n["rk"][self.kof_t[b]] + n["rkp"][self.kpi[c]] + n["rp"][self.ci[c]]
-                return torch.exp(ls) * 2 * rb[b] / (1 + (self.gap[c] / (torch.exp(n["rw"]) * rb[b] / ev.TWO_PI)) ** 2)
+                return torch.exp(ls) * 2 * rb[b] / (1 + (gap / (torch.exp(n["rw"]) * rb[b] / ev.TWO_PI)) ** 2)
             g, g0 = way(n), way(n0)
             for q in torch.arange(len(c), device=self.dev).split(max(int(2e7 // self.nt), 1)):
                 z = S[self.src_l[q]] * dt
@@ -155,6 +164,22 @@ class Ring(m2.Ring):
         C = torch.cumsum(eff * dt, 1)
         C = C - C[:, :1]
         return torch.exp(torch.logcumsumexp(torch.log(In.clamp(min=1e-290)) + C, 1) - C)
+
+    def lines(self, f):
+        """RING_TUNING ("start"): which partials ring each other and their gaps from the untuned strings (the Steinway's: a tuned piano's coincidences kept; the music gives a key's tuning to
+        about a cent, the ring needs 0.2-0.4 cents), where each ringing partial sounds (the filters, the knock) at the tuned frequency f. None: all from f, as mm1."""
+        if RING_TUNING != "start":
+            return super().lines(f)
+        super().lines(self.f0)
+        dev, gr = self.dev, self.gr
+        T = lambda a: torch.as_tensor(np.asarray(a, float), dtype=F64, device=dev)
+        self.f = np.asarray(f, float)
+        x = np.clip(np.log2(np.maximum(self.f, 1) / m2.KN_F[0]) * 12, 0, len(m2.KN_F) - 1 - 1e-9)
+        self.fj, self.fu = torch.as_tensor(x.astype(int), dtype=torch.int64, device=dev), T(x - x.astype(int))
+        self.oct = T(np.log2(np.clip(self.f, *m2.KN_READ) / 3000.0))
+        fc, sf = gr.fc_t.double(), T(gr.sf)
+        self.H = 0.5 * torch.exp(-((T(self.f)[None] - fc[:, None]) / sf[:, None]) ** 2)
+        return self
 
     def levels(self, E):
         tint = self.w.tint
@@ -369,11 +394,16 @@ class Numbers(m2.Numbers):
         for q in self.h:
             self.h[q] = self.h[q].detach().clone().requires_grad_(True)
             self.t["h." + q] = self.h[q]
+        if FREE_LAW:                                                                       # the damper's law of every damped key (spec_gen's tables, the Steinway's) free, held at its start
+            for q, v in self.nums.p.items():
+                if q.startswith("ldb"):
+                    v.requires_grad_(True)
+                    self.t["l." + q] = v
         return self
 
     def window(self, w):
         x, pp, sf = super().window(w)
-        return dict(x, cents=x["cents"] + self.h["cents"][w.file]), pp, sf
+        return dict(x, cents=x["cents"] + self.h["cents"][w.file], cents_all=self.x["cents"] + self.h["cents"][w.file], strc_all=self.x["strc"]), pp, sf
 
     def mapped(self, v):
         """The velocities v (numpy) mapped, with the gradient; rising everywhere (a slope under 0.2 counts as 0.2); past the end knots on the end slopes; within 1 to 127."""
@@ -389,6 +419,7 @@ class Numbers(m2.Numbers):
         self.__dict__.pop("at0", None)
         self.h0 = {q: v.detach().clone() for q, v in self.h.items()}
         self.sf0 = {q: v.detach().clone() for q, v in self.t.items() if q.startswith("sf.")}
+        self.law0 = {q: v.detach().clone() for q, v in self.t.items() if q.startswith("l.")}
         self.net0 = self.net["rnet"].detach().clone() if self.net else None
         super().prior()
         return self
@@ -396,6 +427,15 @@ class Numbers(m2.Numbers):
     def prior(self, sd=None):
         S = m2.PRIOR_SD | SD | (sd or {})
         out = super().prior(sd)
+        if NEIGHBOURS:
+            out = out + self.neighbours(S, *NEIGHBOURS)
+        for q, v in getattr(self, "law0", {}).items():                                     # FREE_LAW: dB about the Steinway's law
+            if q in self.t:
+                out = out + (((self.t[q] - v) / S["l.law"]) ** 2).sum() / 2
+        if FREE_LAW and NEIGHBOURS and getattr(self, "law0", None):                             # a rare key's damper follows its neighbours' (by hold and partial number)
+            out = out + self.law_neighbours(S, *NEIGHBOURS)
+        if RING_HOLD:
+            out = out + self.ring_hold(RING_HOLD)
         for q, v in self.sf0.items():                                                      # held at what the single notes and the earlier music gave, not at nothing
             out = out + ((((self.t[q] - v) / S[q]) ** 2).sum() - ((self.t[q] / S[q]) ** 2).sum()) / 2
         for q, v in self.h.items():
@@ -403,6 +443,84 @@ class Numbers(m2.Numbers):
             if f"h.{q}2" in S:
                 out = out + ((torch.diff(v - self.h0[q], 2) / S[f"h.{q}2"]) ** 2).sum() / 2
         return out
+
+
+    def ring_hold(self, f):
+        """The ring's numbers held at their start by f x their sds (m2.RING_SD; RING_SD_MORE for those it gave none), m2's own prior on them taken out."""
+        out = 0.0
+        for n, sd in (m2.RING_SD | RING_SD_MORE).items():
+            q = "ring." + n
+            if q in self.t and q in self.at0:
+                d2 = ((self.t[q] - self.at0[q]) ** 2).sum()
+                out = out + d2 / (f * sd) ** 2 / 2 - (d2 / sd ** 2 / 2 if n in m2.RING_SD else 0.0)
+        return out
+
+    def law_neighbours(self, S, sn, far):
+        """FREE_LAW with NEIGHBOURS: each damped key's move of its law from the Steinway's (dB, [holds, partials, knots], by index) held at its damped neighbours' mean move by sn x SD["l.law"] and at
+        nothing by far x it; the plain prior on it (in prior()) taken out where a neighbour has the entry."""
+        ks = sorted(int(q[5:]) for q in self.law0 if q in self.t)
+        D = [self.t[f"l.ldb{k}"] - self.law0[f"l.ldb{k}"] for k in ks]
+        sh_ = [max(d.shape[i] for d in D) for i in range(3)]
+        X = torch.stack([torch.nn.functional.pad(d, (0, sh_[2] - d.shape[2], 0, sh_[1] - d.shape[1], 0, sh_[0] - d.shape[0])) for d in D])
+        M = torch.stack([torch.nn.functional.pad(torch.ones_like(d), (0, sh_[2] - d.shape[2], 0, sh_[1] - d.shape[1], 0, sh_[0] - d.shape[0])) for d in D])
+        s0 = S["l.law"]
+        num, cnt = torch.zeros_like(X), torch.zeros_like(X)
+        K = len(ks)
+        for d in (-2, -1, 1, 2):
+            a, b = max(0, -d), min(K, K - d)
+            num[a:b] = num[a:b] + (X * M)[a + d:b + d]
+            cnt[a:b] = cnt[a:b] + M[a + d:b + d]
+        has = (cnt > 0).to(X.dtype) * M
+        nb = num / cnt.clamp(min=1)
+        return (has * ((X - nb) ** 2 / (sn * s0) ** 2 + X ** 2 / (far * s0) ** 2 - X ** 2 / s0 ** 2)).sum() / 2
+
+    def neighbours(self, S, sn, far):
+        """What NEIGHBOURS changes in the prior: every key's tables (r.s, r.c, r.k; a partial by its number) and its key vector's move from the start (n.ek) are held at the mean of up to two
+        keys either side, by sd sn x the old prior's sd, and at nothing (the old place) by far x it; an entry no neighbour has keeps the old prior. The old prior on them is taken out here."""
+        out = 0.0
+        D = [-2, -1, 1, 2]
+
+        def term(X, M, s0):
+            """X [K, ...] (keys in order, padded), M [K, ...] 1 where the entry is."""
+            num, cnt = torch.zeros_like(X), torch.zeros_like(X)
+            K = X.shape[0]
+            for d in D:
+                a, b = max(0, -d), min(K, K - d)
+                num[a:b] = num[a:b] + (X * M)[a + d:b + d]
+                cnt[a:b] = cnt[a:b] + M[a + d:b + d]
+            has = (cnt > 0).to(X.dtype) * M
+            nb = num / cnt.clamp(min=1)
+            return (has * ((X - nb) ** 2 / (sn * s0) ** 2 + X ** 2 / (far * s0) ** 2 - X ** 2 / s0 ** 2)).sum() / 2
+        keys = self.keys
+        if all(f"r.c{k}" in self.t for k in keys):
+            st = S["table"]
+            for kind in ("s", "k"):
+                X = torch.stack([self.t[f"r.{kind}{k}"] for k in keys])
+                out = out + term(X, torch.ones_like(X), st)
+            n = [self.t[f"r.c{k}"].shape[0] for k in keys]
+            X = torch.stack([torch.cat([self.t[f"r.c{k}"], self.t[f"r.c{k}"].new_zeros(max(n) - n[i], *self.t[f"r.c{k}"].shape[1:])]) for i, k in enumerate(keys)])
+            M = torch.stack([torch.cat([torch.ones_like(self.t[f"r.c{k}"]), self.t[f"r.c{k}"].new_zeros(max(n) - n[i], *self.t[f"r.c{k}"].shape[1:])]) for i, k in enumerate(keys)])
+            out = out + term(X, M, st)
+        if "n.ek" in self.t and hasattr(self, "at0") and "n.ek" in self.at0:
+            dX = self.t["n.ek"] - self.at0["n.ek"]
+            order = torch.as_tensor([self.nums.kix[k] for k in keys], device=self.dev)
+            dX = dX[order].double()
+            out = out + term(dX, torch.ones_like(dX), S["n.ek"])
+        return out
+
+
+FREE_LAW = False                 # (2026-12-17, brief_faults F4) the damper's law of each damped key (dB at the damper's clock knots, per hold and partial; spec_gen's ldb tables, read from the Steinway's takes)
+                                 # free under a prior of SD["l.law"] dB about the Steinway's: after mm1 the sound after a release falls slower than the recording's, more the longer after it, in every band, and
+                                 # the piano's damper speed and the room's tail are at their best (scratch/faults/scan4.log). False: fixed, as mm1
+RING_DECAY = None                # (2026-12-17, the designer) "own": a free string's ring dies at its partial's own rate (2 rb; rdg[0], rdk[:, 0] out of the model); "string": times exp(pp.dec);
+                                 # None: rb times the free numbers exp(rdg[0] + rdk[key, 0]), as mm1 (they went to x0.11 .. x27 by key)
+RING_TUNING = None               # (2026-12-17, the designer) "start": the ring's pairs and gaps from the untuned strings (Ring.lines); None: from the tuning, as mm1
+GAP_GRAD = False                 # (2026-12-17, the designer, F7) the ring's gap between two strings' partials at the present tuning with its gradient (the tuning charged for the coincidences it makes and
+                                 # breaks); False: as mm1, the gap of the tuning at place(), no gradient
+RING_HOLD = 0.0                  # (2026-12-17, the designer, F7) > 0: the ring's numbers held at their start by this times their sds (RING_SD, and RING_SD_MORE for those m2 gave none); 0: as mm1
+RING_SD_MORE = dict(rg=6.0, kg=5.0 * math.log(10) / 10, ks=1.0)                           # mine: rg as rk, kg as kk (log energy), ks a log factor an octave
+NEIGHBOURS = None                # (sn, far) (2026-12-17, brief_faults F5; the owner, 2026-12-16: "whatever difference/adaptation was learnt for key 25 could be extapolated to key 21"): a key's tables and
+                                 # key vector held at their neighbours' mean move by sn x their old sd, and at their start by far x it (Numbers.neighbours). None: off, as mm1
 
 
 # ---------------------------------------------------------------- the song
@@ -433,6 +551,36 @@ def member_levels(ks):
 
 
 EVEN = False                                                                              # Song.draw's room: evened (Even) or one random tail as it falls
+JITTER = 0.0                     # s (2026-12-17, brief_faults F1): the sd of what is left of a note time's error after the times are found; > 0: the strikes' expected level is the average over a note
+                                 # time off by N(0, JITTER) (Song.spread), the cost no longer asking the start's levels to stand in for it. 0: off, as mm1 was trained and judged
+
+
+def jitter(gr, E, sd, have=None):
+    """[ntot] the level E [ntot] averaged over a time off by N(0, sd s): along each filter's cells, by a Gaussian of sd / its hop cells (filters whose hop is over 4 sd are left as they are).
+    have [ntot] bool: the cells made (a step's tiles); the average is over those alone, so that a tile's edge does not read the cells not made as silent."""
+    if sd <= 0:
+        return E
+    out, dev = E, E.device
+    for h in np.unique(gr.hop):
+        r = sd * SR / float(h)
+        if r < 0.25:
+            continue
+        F_ = np.nonzero(gr.hop == h)[0]
+        n = int(gr.ncell[F_[0]])
+        ix = torch.as_tensor(gr.base[F_][:, None] + np.arange(n)[None], device=dev)
+        K = int(math.ceil(3 * r))
+        k = torch.exp(-0.5 * (torch.arange(-K, K + 1, device=dev, dtype=E.dtype) / r) ** 2)
+        k = (k / k.sum()).view(1, 1, -1)
+        conv = lambda x: torch.nn.functional.conv1d(x[:, None], k, padding=K)[:, 0]
+        X = E[ix]
+        if have is None:
+            Y = conv(X) / conv(torch.ones_like(X))
+        else:
+            M = have[ix].to(E.dtype)
+            num, den = conv(X * M), conv(M)
+            Y = torch.where(den > 1e-6, num / den.clamp(min=1e-6), X)
+        out = out.index_put((ix.reshape(-1),), Y.reshape(-1))
+    return out
 
 
 class Even:
@@ -542,6 +690,10 @@ class Song(m2.Song):
             self.A = self.A.to(dev).to(F32 if dev.type == "cpu" else F64)
         return self
 
+    def spread(self, Es, cells=None):
+        """The strikes' expected level averaged over the note times' uncertainty (JITTER; 0: as it is)."""
+        return jitter(self.gr, Es, JITTER, cells) if JITTER > 0 else Es
+
     def floor_at(self, m):
         """(the smooth floor, the lines' tones) [nf] at the numbers m, with the gradient."""
         f = self.win.file
@@ -563,6 +715,7 @@ class Song(m2.Song):
             R._rho = None
             R.lines(R.f0 * m2.tuned(m.x["cents"][R.kof_t] + self.cents0, m.x["strc"][R.kof_t], R.pn, R.pB).cpu().numpy())
             R.n0, R.ctx0 = {k[5:]: v for k, v in m.at0.items() if k.startswith("ring.")}, None
+            R.pdec = torch.exp(m.pp["dec"].detach()).to(R.dev)                             # RING_DECAY "string": the strikes' decay factor of every partial of the piano
             R.damp = m.h["damp"]
             self.slopes(m)
             fl, ln = self.floor_at(m)
@@ -692,7 +845,8 @@ class Song(m2.Song):
 
     def hiss(self, m, rng):
         """[T] the file's floor: noise of the smooth spectrum and the lines at random phases."""
-        T, f, R = self.win.T, self.win.file, m.floors[self.win.file]
+        T, f = self.win.T, self.win.file
+        R = getattr(self.win, "floor", None) or m.floors[f]                                 # the piece's own floor read (scripts' FLOOR_PIECE) or the file's
         n = 1 << int(math.ceil(math.log2(T)))
         fr = np.fft.rfftfreq(n, 1 / SR)
         S = np.interp(fr, R.f, R.S) * 10 ** (curve(m.h["fl"][f].detach(), fr, FL_F).cpu().numpy() / 10)

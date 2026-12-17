@@ -85,6 +85,35 @@ def pauses(wait=2.5, least=1.0):
     return pickle.load(open(f, "rb"))
 
 
+def piece_pauses(wait=2.5, least=1.0):
+    """{piece (file, number): [stretches]}: pauses() kept by piece (the same stretches)."""
+    f = DATA + "pauses_piece.pkl"
+    if not os.path.exists(f):
+        o = {}
+        for q in PIECES:
+            p = pid(q)
+            z = np.load(ROOT + f"midi/{p}.npz")
+            N = z["notes"][np.argsort(z["notes"][:, 1])]
+            t, v, land = z["sustain_t"], z["sustain_v"], N[:, 2].copy()
+            lift = t[v < 64]
+            down = v[np.maximum(np.searchsorted(t, N[:, 2], side="right") - 1, 0)] >= 64
+            j = np.searchsorted(lift, N[:, 2], side="right")
+            land[down] = np.where(j < len(lift), lift[np.minimum(j, len(lift) - 1)], 1e9)[down]
+            land[N[:, 0] >= 89] += 3.0
+            end = np.maximum.accumulate(land)
+            o[q] = []
+            for i in range(len(N) - 1):
+                a, b = end[i] + wait, N[i + 1, 1] - 0.05
+                if b - a >= least:
+                    o[q].append(sf.read(ROOT + f"audio/{p}.flac", start=int(a * SR), stop=int(b * SR), dtype="float64", always_2d=True)[0].mean(1))
+        pickle.dump(o, open(f, "wb"))
+    return pickle.load(open(f, "rb"))
+
+
+FLOOR_PIECE = False              # (2026-12-17, brief_faults F3, the designer's yes) the floor under 125 Hz from each piece's own pauses (above 177 Hz the file's, between them a blend); False: the file's, as mm1
+FP_LO, FP_HI, FP_LEAST = 125.0, 177.0, 4.0                                                 # Hz, Hz, s of pauses a piece needs (else the file's)
+
+
 class Session:
     """The windows as songs, made from the MIDI (with the pedal's and the note-offs' delays and the pedal's shift as found), the notes' offsets off {window: [strikes] s} and the velocity mapping."""
 
@@ -116,13 +145,33 @@ class Session:
             self._w[span] = (w, m2.Patches(self.gr, w))
         return self._w[span]
 
-    def shared(self, f):
-        if f not in self.like:
-            fl = self.floors[f].level(self.gr)
+    def piece_floor(self, q):
+        """The file's FloorRead with its smooth part under FP_LO from piece q's own pauses (None: too few)."""
+        if not hasattr(self, "_pf"):
+            self._pf = {}
+        if q not in self._pf:
+            ys = piece_pauses().get(q, [])
+            if sum(len(y) for y in ys) / SR < FP_LEAST or not any(len(y) >= 24000 for y in ys):
+                self._pf[q] = None
+            else:
+                import copy
+                Rf, Rp = self.floors[file_of(pid(q))], sh.FloorRead(ys)
+                w = np.clip((np.log2(np.maximum(Rf.f, 1e-3)) - math.log2(FP_LO)) / (math.log2(FP_HI) - math.log2(FP_LO)), 0, 1)
+                R = copy.copy(Rf)
+                R.S = np.exp((1 - w) * np.log(np.maximum(Rp.S, 1e-300)) + w * np.log(np.maximum(Rf.S, 1e-300)))
+                self._pf[q] = R
+        return self._pf[q]
+
+    def shared(self, f, q=None):
+        """What the windows of file f (FLOOR_PIECE: and of piece q) share."""
+        R = self.piece_floor(q) if FLOOR_PIECE and q is not None else None
+        key = f if R is None else (f, q)
+        if key not in self.like:
+            fl = (self.floors[f] if R is None else R).level(self.gr)
             cells = np.repeat(fl, self.gr.ncell)
-            self.like[f] = dict(evl=m2.WindowEvaluator(self.gr, cells, N=12, fused=3), noise=m2.NoiseOp(self.gr, fl), fl0=torch.as_tensor(fl, dtype=torch.float64, device=self.dev),
-                                resp=torch.as_tensor(sh.tone_response(self.gr, [q[0] for q in self.floors[f].lines]), dtype=torch.float64, device=self.dev), w=self.weights)
-        return self.like[f]
+            self.like[key] = dict(evl=m2.WindowEvaluator(self.gr, cells, N=12, fused=3), noise=m2.NoiseOp(self.gr, fl), fl0=torch.as_tensor(fl, dtype=torch.float64, device=self.dev),
+                                  resp=torch.as_tensor(sh.tone_response(self.gr, [ln[0] for ln in self.floors[f].lines]), dtype=torch.float64, device=self.dev), w=self.weights, read=R)
+        return self.like[key]
 
     def midi(self):
         """The folder of the session's MIDI with the pedal's and the note-offs' numbers in it."""
@@ -195,7 +244,9 @@ class Session:
         v = vel if self.vel is None else np.round(np.interp(vel, np.arange(1, 128), self.vel), 2)
         W = sh.Window(self.st, sorted(set(key[k].tolist())), key[k], v[k], new[k], up[k], land[k], press[k], ped, M.DUR * SR, self.dev, soft=soft[k])
         W.file, W.vel0, W.q0, W.idx = f, vel[k], np.asarray(soft[k], float), k
-        s = sh.Song(W, self.gr, self.levels(p, t0) if rec else None, self.shared(f), (a, b))
+        like = self.shared(f, (int(p.split("AUDIO_")[1][:2]), int(p.split("--")[-1])))
+        W.floor = like["read"]                                                             # the piece's floor read (FLOOR_PIECE) for the hiss; None: the file's
+        s = sh.Song(W, self.gr, self.levels(p, t0) if rec else None, like, (a, b))
         s.pid = w
         return s.to("cpu")
 
@@ -235,6 +286,26 @@ class Session:
                 m.t["ring.rkp"][torch.as_tensor([w[int(q)] for q in kp], device=self.dev)] = t["ring.rkp"].to(torch.float64)
             log and log(f"   from {start}: {n + 2} groups of numbers (the contact, the pedal's rows, the soft pedal, the ring, the networks)")
         return m.start()
+
+
+def switches(o, log=None):
+    """The mends of brief_faults.txt (2026-12-17), each off unless asked for: jitter=SD (s; spec_maestro.JITTER), neighbours=SN,FAR (spec_maestro.NEIGHBOURS), sd_dec=X (the room's decay prior, sh.SD;
+    0.05 as mm1)."""
+    sh.JITTER = float(o.get("jitter", 0.0))
+    sh.NEIGHBOURS = tuple(float(x) for x in o["neighbours"].split(",")) if o.get("neighbours") else None
+    sh.FREE_LAW = o.get("law", "0") == "1"
+    sh.RING_HOLD = float(o.get("ring_hold", 0.0))
+    sh.GAP_GRAD = o.get("gap_grad", "0") == "1"
+    sh.RING_TUNING = o.get("ring_tuning") or None
+    sh.RING_DECAY = o.get("ring_decay") or None
+    globals()["FLOOR_PIECE"] = o.get("floor_piece", "0") == "1"
+    if "tune_lr" in o:                                                                     # the tuning's steps times this (2026-12-17: mm1's wandered over the ring's lines)
+        for k in ("x.cents", "x.strc"):
+            P.LR[k] = P.LR[k] * float(o["tune_lr"])
+    if "sd_dec" in o:
+        sh.SD["h.dec"] = float(o["sd_dec"])
+    if log:
+        log(f"   the switches: the note times' uncertainty {1e3 * sh.JITTER:.1f} ms, the neighbours' prior {sh.NEIGHBOURS}, the room's decay prior sd {sh.SD['h.dec']}, the damper's law free {sh.FREE_LAW} (sd {sh.SD['l.law']} dB), the ring held {sh.RING_HOLD}, its gap with a gradient {sh.GAP_GRAD}, its pairs from the tuning {sh.RING_TUNING or 'as tuned'}, its free decay {sh.RING_DECAY or 'its own numbers'}, the floor by piece {FLOOR_PIECE}, the tuning's steps {P.LR['x.cents']} cents, {P.LR['x.strc']} log")
 
 
 def begin():
@@ -364,7 +435,7 @@ def render_check(S, s, m, n, log):
 
 # ---------------------------------------------------------------- the training
 
-LRH = {"h.gain": 0.2, "h.col": 0.15, "h.fl": 0.03, "h.ln": 0.05, "h.lev": 0.1, "h.rk": 0.05, "h.dec": 2e-3, "h.cents": 0.03, "h.vel": 0.2, "h.sq": 0.02, "h.damp": 0.02, "sf.late": 0.2, "n.gain": 0.0}      # n.gain: the files' gains in its place
+LRH = {"l.": 0.2, "h.gain": 0.2, "h.col": 0.15, "h.fl": 0.03, "h.ln": 0.05, "h.lev": 0.1, "h.rk": 0.05, "h.dec": 2e-3, "h.cents": 0.03, "h.vel": 0.2, "h.sq": 0.02, "h.damp": 0.02, "sf.late": 0.2, "n.gain": 0.0}      # n.gain: the files' gains in its place
 SHARED = ("h.gain", "h.col", "h.lev", "h.fl", "h.ln", "h.vel", "h.sq", "h.dec", "x.spd")
 P.LR.update(LRH)
 clock = lambda: time.strftime("%H:%M")
@@ -533,6 +604,13 @@ class Run:
                     if shares is not None:
                         for k, v in part.items():
                             shares[k] = shares.get(k, 0.0) + 100 * float((s.w * v / E).sum() / s.w.sum()) / len(self.stalls)
+                        if s.ctx is not None:                                              # the context network's mean factor on the ring's intake and decay, dB (2026-12-17)
+                            cr = s.ctx.ringing(m, m.net["rnet"].detach())
+                            for q in ("intake", "decay"):
+                                v = 10 * torch.log10(cr[q]).reshape(-1)
+                                v = v[::max(1, len(v) // 4000000)].float()
+                                for lab, x in (("", v.mean()), (" 5%", torch.quantile(v, 0.05)), (" 95%", torch.quantile(v, 0.95))):
+                                    shares["net " + q + lab + " dB"] = shares.get("net " + q + lab + " dB", 0.0) + float(x) / len(self.stalls)
                     del part, E, b, r
             except torch.OutOfMemoryError:
                 bad = True
@@ -581,7 +659,7 @@ class Run:
         return sum(self.W1[w[2:]] for w in self.train)
 
     # ------------------------------------------------ steps
-    def leg(self, steps, what, only=None, every=50, per=4, q=0.2, until=None, stall=False, least=0.01):
+    def leg(self, steps, what, only=None, every=50, per=4, q=0.2, until=None, stall=False, least=0.01, after=0):
         """`steps` steps of `per` windows each, the windows in shuffled passes over all; a read of the stall windows and a save every `every`. stall: ends when the last 100
         steps have lowered the stall windows by less than `least` of their value or than twice the reads' wobble; the best numbers kept in best.pt. until: a clock (s of time.time()).
         what: its name; a restart (the save's `doing`) goes on inside the leg of that name to the same end, or passes over it when it was over."""
@@ -622,7 +700,7 @@ class Run:
                 tot, W, n = tot + c, W + w_, n + 1
             (m.prior(SD_T) / Wall).backward()
             m.hold()
-            if not m.tunable.any():
+            if not m.tunable.any() and not self.extra.get("pitch_free"):
                 m.h["cents"].grad = None
             if not self.extra.get("late_soft", self.stage >= 6):                                                             # the soft pedal's own late part: from leg 2 on
                 m.sf["late"].grad = None
@@ -630,6 +708,14 @@ class Run:
                 if v.grad is not None and not torch.isfinite(v.grad).all():
                     log(f"      step {self.step}: the gradient of {k} not finite in {int((~torch.isfinite(v.grad)).sum())} numbers: left out")
                     v.grad[~torch.isfinite(v.grad)] = 0
+            fz = self.extra.get("frozen")                                                  # (names, until step): those take no step before it, by step number, so a restart keeps it
+            if fz:
+                for g in self.opt.param_groups:
+                    if g["name"] in fz[0]:
+                        g["lr"] = 0.0 if self.step < fz[1] else g["base"] * self.lr
+            for g in self.opt.param_groups:                                                # never a step (tuning=fixed: the keys' tuning)
+                if g["name"] in self.extra.get("fixed", ()):
+                    g["lr"] = 0.0
             self.opt.step()
             if m.tunable.any():                                                            # the tuning within two sd of its place: over a partial that is wrong the cost pays for more than the prior holds (the scan's false places gained 90 to 1,500)
                 with torch.no_grad():
@@ -654,7 +740,7 @@ class Run:
                     log("      stopped at the clock, not at a stall")
                     return "clock"
                 k = max(int(round(100 / every)), 1)
-                if stall and len(vs) > k:
+                if stall and len(vs) > k and self.step >= after:
                     gain, wob = min(vs[:-k]) - min(vs[-k:]), wobble(vs)
                     if gain < max(least * min(vs[:-k]), 2 * wob):
                         mark(True)
@@ -1436,6 +1522,94 @@ def cmd_train(o, log):
         done(10, "the last leg")
 
 
+def cmd_more(o, log):
+    """Step 5b (brief_faults.txt 4): train on from another run's numbers (from=mm1/best) with the mends (switches()), everything free under its priors, the windows and their found times as
+    that run had them: legs of at most 150 steps, each ending at a stall of the stall windows (the last 100 steps lowering them by under 1 %); the run ends at the first leg that stalls, or at the
+    clock (until=, a ceiling). check=X: if the stall windows are not under X after the first 100 steps, the run stops and says so. Restarts go on from last.pt."""
+    import datetime
+    switches(o, log)
+    S = begin()
+    P.RUN = RUN
+    m = S.numbers(log=log)
+    m.tunable = np.zeros(len(m.keys), bool)
+    R = Run(S, m, log, o)
+    until = datetime.datetime.fromisoformat(o["until"]).timestamp()
+    z = f"{OUT}{RUN}/last.pt"
+    small = None
+    if "windows" in o:                                                                     # a smoke test: N of the windows, two for the stall
+        small = np.linspace(0, len(R.train) - 1, int(o["windows"])).astype(int)
+    if os.path.exists(z):
+        R.load(torch.load(z, weights_only=False))
+        log(f"== goes on ({J.F.now()}) from step {R.step} ==")
+    else:
+        y = torch.load(f"{OUT}{o['from']}.pt", weights_only=False)
+        R.load(y)
+        R.step, R.stage, R.hist, R.reads, R.doing, R.extra = 0, 0, [], [], None, dict(R.extra, late=True, early=True, late_soft=True)
+        with torch.no_grad():
+            if o.get("ring_from"):                                                         # the ring's numbers and h.damp from another save (the designer: mm1's stage4.pt, the ring learnt while its
+                y4 = torch.load(f"{OUT}{o['ring_from']}.pt", weights_only=False)          # coincidences were intact), which are also their priors' centres; frozen for the first ring_freeze steps
+                names = [k for k in m.t if k.startswith("ring.")] + ["h.damp"]
+                for k in names:
+                    m.t[k].copy_(y4["t"][k].to(m.t[k]))
+                    if k.startswith("ring."):
+                        m.at0[k] = y4["t"][k].to(m.t[k]).clone()
+                m.h0["damp"] = y4["t"]["h.damp"].to(m.t["h.damp"]).clone()
+                log(f"   the ring's numbers and h.damp from {o['ring_from']}.pt (step {y4['step']}), their centres there")
+            if o.get("ring0") == "1":                                                      # the ring's numbers and h.damp back at that run's start (the Steinway's and m1's)
+                for k in m.t:
+                    if k.startswith("ring.") and k in m.at0:
+                        m.t[k].copy_(m.at0[k])
+                m.t["h.damp"].copy_(m.h0["damp"])
+                log(f"   the ring's numbers and h.damp at their start (h.damp {m.h0['damp'].tolist()})")
+            if "ring_freeze" in o:                                                         # no step for them before step ring_freeze, by step number (kept in the save)
+                R.extra["frozen"] = ([k for k in m.t if k.startswith("ring.")] + ["h.damp"], int(o["ring_freeze"]))
+                log(f"   no step for {R.extra['frozen'][0]} before step {R.extra['frozen'][1]}")
+            if o.get("tuning") == "fixed":                                                 # the owner: a concert piano's tuning is the Steinway's; every key's cents and log B at 0, no step;
+                m.t["x.cents"].zero_()                                                     # each recording's pitch (h.cents) stays free
+                m.t["x.strc"].zero_()
+                m.tunable = np.zeros(len(m.keys), bool)
+                R.extra["fixed"], R.extra["pitch_free"] = ["x.cents", "x.strc"], True
+                log("   the keys' tuning fixed at 0 (the Steinway's); the files' pitch free")
+            if o.get("tune0"):                                                             # the tuning at the mean of that run's reads from step tune0 on, its prior's centre as it was
+                fs = sorted(f for f in os.listdir(f"{OUT}{o['from'].split('/')[0]}") if f.startswith("read") and int(f[4:-3]) >= int(o["tune0"]))
+                for k in ("x.cents", "x.strc"):
+                    m.t[k].copy_(torch.stack([torch.load(f"{OUT}{o['from'].split('/')[0]}/{f}", weights_only=False, map_location="cpu")["t"][k] for f in fs]).mean(0).to(m.t[k]))
+                log(f"   the tuning at the mean of {len(fs)} reads ({fs[0]} .. {fs[-1]})")
+        if small is not None:
+            R.train, R.stall = [R.train[j] for j in small], R.stall[:2]
+        log(f"== more ({J.F.now()}): {json.dumps(o)}; from {o['from']}.pt (its step {y['step']}); {len(R.train)} windows, {len(R.stall)} for the stall; priors {m2.PRIOR_SD | SD_T | sh.SD} ==")
+    R.make(remap=True)
+    if not R.reads:
+        v0 = R.read([])
+        R.reads.append(v0)
+        R.save("best")
+        R.save()
+        log(f"   the stall windows at the start, the mends on: {v0:.5f}")
+    k = int(R.extra.get("leg", 0))
+    while True:
+        if time.time() > until:
+            log("   stopped at the clock (the ceiling)")
+            break
+        if "check" in o and R.step >= 200 and not R.extra.get("checked"):             # the designer, 2026-12-17: not under it by step 200: say so (check200.txt) and go on
+            R.extra["checked"] = True
+            R.save()
+            best = min([v for st_, _, v, _ in R.hist if 0 < st_ <= 200] or [9.0])
+            if best >= float(o["check"]):
+                log(f"!! the stall windows not under {float(o['check']):.4f} by step 200 (best {best:.5f}): going on, as the designer asks")
+                open(f"{OUT}{RUN}/check200.txt", "w").write(f"not under {o['check']} by step 200: best {best:.5f}\n")
+        why = R.leg(50 if k == 0 else 150, f"leg {k}", stall=True, until=until, after=int(o.get("stall_after", 0)))       # (the first 50 steps so that a leg ends at step 200, where check is read)
+        k += 1
+        R.extra["leg"] = k
+        R.doing = None
+        R.save()
+        log(f"   -- leg {k - 1} ended by {why} at step {R.step} ({clock()}, {(R.spent + time.perf_counter() - R.t0) / 3600:.1f} h so far); the best read {min(R.reads):.5f}")
+        if why in ("stall", "clock"):
+            break
+    y = torch.load(f"{OUT}{RUN}/best.pt", weights_only=False)
+    log(f"== ended ({J.F.now()}): step {R.step}, the best read {min(R.reads):.5f} (best.pt, step {y['step']}) ==")
+    open(f"{OUT}{RUN}/done.txt", "w").write("ended\n")
+
+
 # ---------------------------------------------------------------- afterwards: the judge and the listening set
 
 STATES = ("before its strike", "held, pedal up", "held, pedal down", "a string struck again", "after the key-up", "after the pedal's lift", "nothing followed")
@@ -1447,6 +1621,9 @@ def set_state(S, m, z):
     with torch.no_grad():
         for k, v in z["t"].items():
             m.t[k].copy_(v.to(S.dev))
+        for k, v in getattr(m, "law0", {}).items():                                       # a save without the freed law (FREE_LAW): the Steinway's
+            if k not in z["t"] and k in m.t:
+                m.t[k].copy_(v)
     for q in ("at0", "h0", "sf0"):
         setattr(m, q, getattr(m, q) | {k: v.to(S.dev) for k, v in z[q].items()})
     m.net0, m.tunable = z["net0"].to(S.dev), z["tunable"]
@@ -1523,13 +1700,15 @@ def find_times(S, m, ws, log):
 
 
 def cmd_judge(o, log):
-    """The ten windows by the numbers untrained (the start: stage1.pt's gain, colour and room, the law's times), trained (from=best) at the law's times and at the times found, each beside its own draw."""
+    """The ten windows by the numbers untrained (the start: stage1.pt's gain, colour and room, the law's times), trained (from=best) at the law's times and at the times found, each beside its own draw.
+    start=RUN/FILE: the untrained numbers from there (another run's stage1.pt); the switches (switches()) as given."""
+    switches(o, log)
     S = begin()
     dev = S.dev
     m = S.numbers()
     m.tunable = np.zeros(len(m.keys), bool)
     d = OUT + RUN + "/"
-    z1, z = (torch.load(d + f, weights_only=False) for f in ("stage1.pt", o.get("from", "best") + ".pt"))
+    z1, z = torch.load(OUT + o["start"] + ".pt" if "start" in o else d + "stage1.pt", weights_only=False), torch.load(d + o.get("from", "best") + ".pt", weights_only=False)
     ws = judge_windows()[:int(o.get("n", 10))]
     con = lambda r: r - torch.log(r) - 1
     log(f"== judge ({J.F.now()}): {o.get('from', 'best')}.pt (step {z['step']}, stage {z['stage']}); {len(ws)} windows of 17--3 and 18--2 ==")
@@ -1601,7 +1780,8 @@ def excerpts():
 
 
 def cmd_listen(o, log):
-    """samples/<out>/ from runs/spec_music2/<run>/<from>.pt (listen())."""
+    """samples/<out>/ from runs/spec_music2/<run>/<from>.pt (listen()); the switches (switches()) as given."""
+    switches(o, log)
     S = begin()
     m = S.numbers()
     m.tunable = np.zeros(len(m.keys), bool)

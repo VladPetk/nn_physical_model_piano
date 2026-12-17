@@ -1329,9 +1329,15 @@ class Song:
                 parts["room"] = Eh.detach()
             self.hall.now = Eh.detach()
             En = En + Eh
+        left = En.detach() + rest(Es, flat, Z)
+        Es = self.spread(Es.double(), cells)
         if parts is not None:
             parts.update(strikes=Es.detach().double(), noise=En.detach() - parts.get("room", 0.0), ring=Er.detach())
-        return Es.double() + En + Er, (s, flat, Z, En.detach() + rest(Es, flat, Z), Er.detach()), pl
+        return Es + En + Er, (s, flat, Z, left, Er.detach()), pl
+
+    def spread(self, Es, cells=None):
+        """The strikes' expected level as the cost reads it (a hook, spec_maestro.Song: the note times' uncertainty); here as it is. cells: the cells made (None: all)."""
+        return Es
 
     def whole(self, m, parts=None, bias=True, most=1e8):
         """_whole(); when a busy window runs the card out, again in smaller shares."""
@@ -1384,6 +1390,7 @@ class Song:
                     pt = Patches(gr, self.w * (cell == j)) if n > 1 else self.full
                     bi = torch.where(pt.ok, self.bias(pt, (s, f, Z, E + rest(e, f, Z), Er)), bi)
                 del e, s, f, Z
+            Es = self.spread(Es)
             if parts is not None:
                 parts.update(strikes=Es, noise=E if Eh is None else E - Eh, ring=Er, **({} if Eh is None else dict(room=Eh)))
         return Es + E + Er, bi

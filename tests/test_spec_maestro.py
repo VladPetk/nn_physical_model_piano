@@ -388,3 +388,247 @@ def test_the_evened_room():
             R[n].append(10 * np.log10(np.abs(d + c * H[b, :10]) ** 2 / (np.abs(d) ** 2 + K[:10])))
     one, evened = np.array(R[1]), np.array(R[16])
     assert one[:, 3:].std() > 3 and evened[:, 3:].std() < 2 and evened.std() < 0.6 * one.std() and abs(evened.mean()) < 0.8
+
+
+def test_the_note_times_uncertainty_spreads_a_step_as_its_gaussian_and_keeps_the_level(grid):
+    """spec_maestro.jitter (2026-12-17): a step on every filter comes out as the normal cdf of sd JITTER along the filter's cells; the sum of a click is kept; sd 0 and filters with long hops
+    leave it as it is; on tiles, the cells not made are not read as silent."""
+    from scipy.stats import norm
+    t = torch.as_tensor(grid.t, dtype=F64)
+    sd = 0.002
+    E = (t >= 1.0).double()
+    Y = sh.jitter(grid, E, sd)
+    k = torch.as_tensor(sd * SR / grid.hop[grid.fi] >= 0.25) & (t > 0.1) & (t < 3.9)
+    want = torch.as_tensor(norm.cdf((grid.t - 1.0 + 0.5 * grid.hop[grid.fi] / SR) / sd))      # a cell at t holds [t - hop / 2, t + hop / 2) of the step, the sum over a sampled cdf
+    assert float((Y - E)[~k & (t > 0.1) & (t < 3.9)].abs().max()) == 0.0
+    fine = k & torch.as_tensor(sd * SR / grid.hop[grid.fi] >= 2.0)                             # (with fewer cells to an sd the sampled kernel is coarser than the cdf)
+    assert int(fine.sum()) > 100 and float((Y[fine] - want[fine]).abs().max()) < 0.03
+    click = torch.zeros_like(t)
+    f = int(np.argmin(grid.hop))
+    c = int(grid.base[f] + grid.ncell[f] // 2)
+    click[c] = 1.0
+    assert abs(float(sh.jitter(grid, click, sd).sum()) - 1.0) < 1e-9
+    assert torch.equal(sh.jitter(grid, E, 0.0), E)
+    have = torch.ones_like(t, dtype=torch.bool)
+    have[grid.base[f]:grid.base[f] + 64] = False
+    flat = torch.ones_like(t) * (have.double())
+    Z = sh.jitter(grid, flat, sd, have)
+    assert float((Z[have] - 1.0).abs().max()) < 1e-9
+
+
+def test_the_neighbours_prior_charges_a_key_by_its_distance_from_its_neighbours():
+    """spec_maestro.Numbers.neighbours (2026-12-17): its part of the prior, the old prior on the same numbers taken out: 0 for nothing moved; tables moved alike on every key cost only the pull
+    to nothing (far); one key moved alone costs its distance to its neighbours' mean over sn as well; a key's partials that no neighbour has keep the old prior."""
+    keys = list(range(21, 31))
+    st = 0.3
+    def ns(vals, c_extra=0):
+        t = {}
+        for k in keys:
+            v = vals.get(k, 0.0)
+            t[f"r.s{k}"] = torch.full((2, 3), v, dtype=F64)
+            t[f"r.k{k}"] = torch.full((3,), v, dtype=F64)
+            t[f"r.c{k}"] = torch.full((2 + (c_extra if k == 25 else 0), 2, 3), v, dtype=F64)
+        return types.SimpleNamespace(t=t, keys=keys, dev=CPU, nums=types.SimpleNamespace(kix={k: i for i, k in enumerate(keys)}))
+    S = {"table": st, "n.ek": 0.33}
+    f = lambda n, sn=1.0, far=3.0: float(sh.Numbers.neighbours(n, S, sn, far))
+    assert f(ns({})) == 0.0
+    n_all = sum(6 + 3 + 12 for _ in keys)
+    assert abs(f(ns({k: 0.5 for k in keys})) - n_all * 0.25 * (1 / 9 - 1) / st ** 2 / 2) < 1e-9          # alike: the pull to nothing only
+    one = f(ns({25: 0.5}))
+    nb = 0.5 / 4                                                                           # key 25's neighbours see it in their mean (a quarter); it sees them at 0
+    want = 21 * ((0.5 ** 2 + 0.5 ** 2 / 9 - 0.5 ** 2) + 4 * nb ** 2) / st ** 2 / 2
+    assert abs(one - want) < 1e-9
+    assert abs(f(ns({}, c_extra=2)) - 0.0) < 1e-12
+    n = ns({}, c_extra=2)
+    n.t["r.c25"][2:] = 0.7                                                                 # partials 3-4 of key 25 alone: the old prior, nothing taken out
+    assert abs(f(n)) < 1e-12
+
+
+@local
+def test_the_freed_damper_law_gets_the_gradient_of_a_released_key_only(song):
+    """spec_maestro.FREE_LAW (2026-12-17): the damped keys' law tables are numbers of the piano (l.ldb<key>), held at their start by the prior; the expected level's gradient reaches the law of a
+    key let go in the window (60, up at 1.2 s) and not of one never struck (36); off, nothing of it is there."""
+    s, m = song
+    assert not any(q.startswith("l.") for q in m.t)
+    m.net, net = {}, m.net
+    sh.FREE_LAW = True
+    try:
+        m.leaves()
+        m.start()
+        assert "l.ldb60" in m.t
+        s.place(m)
+        E = s.levels(m, grad=True)[0]
+        E.sum().backward()
+        g60, g36 = m.t["l.ldb60"].grad, m.t["l.ldb36"].grad
+        assert g60 is not None and float(g60.abs().sum()) > 0
+        assert g36 is None or float(g36.abs().sum()) == 0
+        sd, n60 = sh.SD["l.law"], m.t["l.ldb60"].numel()
+        p0 = float(m.prior())
+        with torch.no_grad():
+            m.t["l.ldb60"] -= 1.0
+        assert abs(float(m.prior()) - p0 - n60 / sd ** 2 / 2) < 1e-6 * max(1.0, p0)
+        with torch.no_grad():
+            m.t["l.ldb60"] += 1.0
+    finally:
+        sh.FREE_LAW = False
+        for q, v in m.nums.p.items():
+            if q.startswith("ldb"):
+                v.requires_grad_(False)
+                v.grad = None
+        m.leaves()
+        m.start()
+        m.net = net
+
+
+@local
+def test_the_ring_s_gap_has_the_tuning_s_gradient_and_its_finite_difference(song):
+    """spec_maestro.GAP_GRAD (2026-12-17): the ring's intake with the gap at the present tuning: its gradient by a key's cents and log B equals the finite difference; at the tuning of place()
+    it is the old intake; off, the tuning has no gradient through the ring."""
+    s, m = song
+    m.net, net = {}, m.net
+    try:
+        s.place(m)
+        R = s.ring
+        with torch.no_grad():
+            p, Q, noise, x = s.rows(m)
+            p = {k: (v.detach() if torch.is_tensor(v) else v) for k, v in p.items()}
+        base = s.ring.energy(m.ring, {k: (v.detach() if torch.is_tensor(v) else v) for k, v in x.items()}, m.nums, Q, p, parts=("pairs",)).sum()
+        sh.GAP_GRAD = True
+        same = s.ring.energy(m.ring, {k: (v.detach() if torch.is_tensor(v) else v) for k, v in x.items()}, m.nums, Q, p, parts=("pairs",)).sum()
+        assert abs(float(same) / float(base) - 1) < 1e-9
+        j = m.keys.index(int(R.keys[R.kof[int(R.pb[R.use[0]])]]))
+        for q, h in (("cents", 0.01), ("strc", 1e-4)):
+            def f(d):
+                xx = {k: (v.detach() if torch.is_tensor(v) else v) for k, v in x.items()}
+                v = m.x[q].detach().clone().requires_grad_(d is None)
+                if d is not None:
+                    v[j] += d
+                xx[q + "_all"] = v + (m.h["cents"][0].detach() if q == "cents" else 0.0)
+                return s.ring.energy(m.ring, xx, m.nums, Q, p, parts=("pairs",)).sum(), v
+            e, v = f(None)
+            e.backward()
+            fd = (float(f(h)[0]) - float(f(-h)[0])) / (2 * h)
+            assert abs(float(v.grad[j]) - fd) <= 1e-4 * abs(fd) + 1e-12 and abs(fd) > 0, (q, float(v.grad[j]), fd)
+    finally:
+        sh.GAP_GRAD = False
+        m.net = net
+
+
+def test_the_ring_held_at_a_tenth_of_its_sds_charges_a_hundred_times():
+    """spec_maestro.RING_HOLD: a ring number moved by d from its start costs d^2 / (f sd)^2 / 2 in all; the ones m2 gave no sd (rg) take RING_SD_MORE's."""
+    t = {"ring.rk": torch.zeros(3, dtype=F64), "ring.rg": torch.zeros(1, dtype=F64)}
+    n = types.SimpleNamespace(t=t, at0={k: v.clone() for k, v in t.items()})
+    corr = lambda: float(sh.Numbers.ring_hold(n, 0.1))
+    assert corr() == 0.0
+    t["ring.rk"][1] = 0.3
+    t["ring.rg"][0] = 0.6
+    want = 0.09 / (0.1 * m2.RING_SD["rk"]) ** 2 / 2 - 0.09 / m2.RING_SD["rk"] ** 2 / 2 + 0.36 / (0.1 * sh.RING_SD_MORE["rg"]) ** 2 / 2
+    assert abs(corr() - want) < 1e-9
+
+
+def test_the_law_s_neighbours_prior_is_nothing_unmoved_and_charges_a_key_moved_alone():
+    """spec_maestro.Numbers.law_neighbours: laws of unequal shapes (holds, partials) are compared by index; nothing moved costs nothing; one key moved by d (its neighbours not) costs
+    d^2 (1/sn^2 + 1/far^2 - 1) / sd^2 / 2 on its entries plus its share in its neighbours' means."""
+    shapes = {21: (2, 3, 4), 22: (7, 2, 4), 23: (7, 3, 4)}
+    law0 = {f"l.ldb{k}": torch.zeros(*v, dtype=F64) for k, v in shapes.items()}
+    t = {k: v.clone() for k, v in law0.items()}
+    n = types.SimpleNamespace(t=t, law0=law0)
+    S = {"l.law": 3.0}
+    assert float(sh.Numbers.law_neighbours(n, S, 1.0, 3.3)) == 0.0
+    t["l.ldb23"][:2, :2] = 1.5                                                             # where 21 and 22 both have the entry
+    got = float(sh.Numbers.law_neighbours(n, S, 1.0, 3.3))
+    d, sd = 1.5, 3.0
+    own = 16 * (d ** 2 / sd ** 2 + d ** 2 / (3.3 * sd) ** 2 - d ** 2 / sd ** 2) / 2
+    nbs = 2 * 16 * (d / 2) ** 2 / sd ** 2 / 2                                             # keys 21 and 22 see it in their mean of two (23 and the other)
+    assert abs(got - own - nbs) < 1e-9, (got, own + nbs)
+
+
+@local
+def test_the_ring_s_pairs_from_the_untuned_strings_and_its_places_from_the_tuned(song):
+    """spec_maestro.RING_TUNING "start" (2026-12-17): a key's cents moved leave the pairs and their gaps as the untuned strings have them and move where its partials ring (f, the filters); off,
+    the gaps follow the tuning."""
+    s, m = song
+    R = s.ring
+    k = int(R.kof[int(R.pb[0])]) if len(R.pb) else 0
+    f0 = np.asarray(R.f0, float)
+    moved = f0 * np.where(R.kof == k, 2 ** (3.0 / 1200), 1.0)
+    try:
+        sh.RING_TUNING = "start"
+        R.lines(f0)
+        n0, g0, H0 = len(R.pb), R.gap.clone(), R.H.clone()
+        R.lines(moved)
+        assert len(R.pb) == n0 and torch.equal(R.gap, g0)
+        assert np.allclose(R.f[R.kof == k], moved[R.kof == k]) and not torch.allclose(R.H, H0)
+        sh.RING_TUNING = None
+        R.lines(moved)
+        assert len(R.pb) != n0 or not torch.allclose(R.gap, g0)
+    finally:
+        sh.RING_TUNING = None
+        R.lines(f0)
+
+
+@local
+def test_a_held_strings_ring_dies_at_its_own_rate(song):
+    """spec_maestro.RING_DECAY "own" (2026-12-17): the free ring's numbers no longer matter, and a held key's ring (key 60, held 0.4-1.2 s; its source key 48 damped at 0.35 s, key 64 not yet
+    struck) falls at its partials' own power rate 2 rb once what feeds it has gone; off, rdg moves it."""
+    s, m = song
+    m.net, net = {}, m.net
+    try:
+        s.place(m)
+        R = s.ring
+        with torch.no_grad():
+            p, Q, noise, x = s.rows(m)
+            E = lambda: R.energy(m.ring, x, m.nums, Q, p, parts=("pairs",))
+            sh.RING_DECAY = "own"
+            a = E()
+            m.ring["rdg"][0] += 1.0
+            b = E()
+            m.ring["rdg"][0] -= 1.0
+            assert torch.equal(a, b)
+            k = R.keys.index(60)
+            i = np.arange(R.p0[k], R.p0[k + 1])
+            t1, t2 = np.searchsorted(R.tg, 0.75), np.searchsorted(R.tg, 0.85)
+            e1, e2 = a[i, t1].numpy(), a[i, t2].numpy()
+            on = e1 > 1e-6 * e1.max()
+            slope = np.log(e2[on] / e1[on]) / (R.tg[t2] - R.tg[t1])
+            want = -2 * R.rate[i].numpy()[on]
+            assert on.sum() >= 3 and np.median(np.abs(slope / want - 1)) < 0.05, (slope[:5], want[:5])
+            sh.RING_DECAY = None
+            c = E()
+            m.ring["rdg"][0] += 1.0
+            d_ = E()
+            m.ring["rdg"][0] -= 1.0
+            assert not torch.equal(c, d_)
+    finally:
+        sh.RING_DECAY = None
+        m.net = net
+
+
+@local
+def test_with_every_key_untuned_the_ring_s_pairs_from_the_start_change_nothing(song):
+    """spec_maestro.RING_TUNING "start" against off with the tuning at 0 for every key (the designer, 2026-12-17): the same pairs, gaps, ring energy and expected level, to rounding."""
+    s, m = song
+    m.net, net = {}, m.net
+    out = {}
+    try:
+        with torch.no_grad():
+            c0, s0 = m.x["cents"].clone(), m.x["strc"].clone()
+            m.x["cents"].zero_(); m.x["strc"].zero_()
+        for rt in (None, "start"):
+            sh.RING_TUNING = rt
+            s.place(m)
+            R = s.ring
+            with torch.no_grad():
+                p, Q, noise, x = s.rows(m)
+                E = R.energy(m.ring, x, m.nums, Q, p)
+                L = s.levels(m, grad=False)[0]
+            out[rt] = (R.pb.clone(), R.gap.clone(), E, L)
+        a, b = out[None], out["start"]
+        assert torch.equal(a[0], b[0]) and torch.allclose(a[1], b[1], rtol=1e-9, atol=1e-12)
+        assert torch.allclose(a[2], b[2], rtol=1e-9, atol=1e-300) and torch.allclose(a[3], b[3], rtol=1e-9, atol=1e-300)
+    finally:
+        sh.RING_TUNING = None
+        with torch.no_grad():
+            m.x["cents"].copy_(c0); m.x["strc"].copy_(s0)
+        s.place(m)
+        m.net = net
