@@ -1395,8 +1395,8 @@ class Song:
                 parts.update(strikes=Es, noise=E if Eh is None else E - Eh, ring=Er, **({} if Eh is None else dict(room=Eh)))
         return Es + E + Er, bi
 
-    def bias(self, pt, out):
-        """The cost's bias: the ring in it as one more strike (tones at a random phase)."""
+    def bias(self, pt, out, indep=None):
+        """The cost's bias: the ring in it as one more strike (tones at a random phase). indep: spec_cost.bias's (a part of the noise independent between microphones)."""
         s, flat, Z, En, Er = out
         w = self.win
         n = len(w.ev_w)
@@ -1405,7 +1405,7 @@ class Song:
         par = torch.cat([w.ev_parent, w.ev_parent.new_tensor([int(w.ev_parent.max()) + 1])])
         eh = getattr(self.hall, "now", None)                                               # a room's level, in En with the noises
         return bias(pt, torch.cat([s, torch.full_like(c, n)]), torch.cat([flat, c]), torch.cat([Z.to(C128), zr]), torch.cat([w.ev_w, w.ev_w.new_ones(1)]), par, En + self.fl - (0.0 if eh is None else eh),
-                    **({} if eh is None else dict(room=(eh, self.hall.hold))))
+                    indep=indep, **({} if eh is None else dict(room=(eh, self.hall.hold))))
 
     def cost(self, m, q=None, seed=0, grad=True, held=None):
         """(the cost, the weight it stands for, the bias, the plan): on every cell, or on a random share q of the tiles (their weights over q). held: (bias, plan) of an earlier call, kept."""

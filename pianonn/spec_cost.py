@@ -17,6 +17,7 @@ import torch
 from . import spec_eval as ev
 
 F32, F64, C64, C128 = torch.float32, torch.float64, torch.complex64, torch.complex128
+MICS = 1                         # (2026-12-18, brief_mm4.txt) the recording's level is the mean of this many microphones' powers: bias() with `indep` (and the room) taken as independent between them
 
 
 def _gather(n_out, idx, v):
@@ -81,9 +82,10 @@ def _runs(pt, strike, flat, Z, parent, chunk):
             yield u // pt.n, u % pt.n, torch.zeros(len(u), pt.P, dtype=C128, device=z_.device).index_put_((inv, pt.slot[c_]), z_, accumulate=True)
 
 
-def _moments(pt, strike, flat, Z, member_w, parent, noise, chunk, room=None):
+def _moments(pt, strike, flat, Z, member_w, parent, noise, chunk, room=None, indep=None):
     """(C [n, P, P] the covariance of a patch's cells, own [n] what of |C|^2 is each strike's with itself, less the variance of its level over its members; per patch the strike whose members'
-    levels scatter most: its number, that variance, its C_s and its own part of `own`)."""
+    levels scatter most: its number, that variance, its C_s and its own part of `own`; Ci [n, P, P] or None: the part of C independent between microphones (indep [ntot], a part of `noise`, as
+    white noise through the filter, and the room's whole term; None when indep is None))."""
     P, dev = pt.P, pt.w.device
     C = torch.zeros(pt.n, P, P, dtype=C128, device=dev)
     own = torch.zeros(pt.n, dtype=F64, device=dev)
@@ -107,8 +109,13 @@ def _moments(pt, strike, flat, Z, member_w, parent, noise, chunk, room=None):
     lag = torch.arange(P, device=dev)[:, None] - torch.arange(P, device=dev)[None]
     R = pt.rho[:, lag.abs()]
     R = torch.where(lag[None] >= 0, R, R.conj())                                           # E z(c) z*(c'), [nf, P, P]
+    Ci = None
+    if indep is not None:
+        Ni = torch.zeros(pt.n, P, dtype=F64, device=dev)
+        Ni[pt.of[on], pt.slot[on]] = torch.sqrt(indep.double()[on].clamp(min=0))
+        Ci = R[pt.pf] * (Ni[:, :, None] * Ni[:, None, :])
     if room is None:
-        return C + R[pt.pf] * (N[:, :, None] * N[:, None, :]), own, (top, to, tC)
+        return C + R[pt.pf] * (N[:, :, None] * N[:, None, :]), own, (top, to, tC), Ci
     # a room's tail (2026-12-16; room: its level and how much of a steady sound's level it would have, both [ntot]): the sound through a random tail is Gaussian as noise is, but has the sound's own lines.
     # As much of it as the sound that is there would keep up is correlated over a patch as that sound; the rest comes from what has sounded before, many lines: as white noise.
     # Read on draws of two windows of MAESTRO's music (scratch/maestro_reads/mmbias.py)
@@ -120,7 +127,10 @@ def _moments(pt, strike, flat, Z, member_w, parent, noise, chunk, room=None):
     dd = dg[:, :, None] * dg[:, None, :]
     lam = (k * (dg ** 2).sum(1) / (B ** 2).sum(1).clamp(min=1e-300)).clamp(max=1.0)[:, None, None]
     Q = lam * torch.where(dd > 0, C / torch.where(dd > 0, dd, torch.ones_like(dd)), R[pt.pf]) + (1 - lam) * R[pt.pf]
-    return C + R[pt.pf] * (N[:, :, None] * N[:, None, :]) + Q * (B[:, :, None] * B[:, None, :]), own, (top, to, tC)
+    Cb = Q * (B[:, :, None] * B[:, None, :])
+    if Ci is not None:                                                                     # a diffuse room's tails at spaced microphones: independent (their coherence sinc(2 f d / c) left out, a decision)
+        Ci = Ci + Cb
+    return C + R[pt.pf] * (N[:, :, None] * N[:, None, :]) + Cb, own, (top, to, tC), Ci
 
 
 _tr = lambda C: torch.diagonal(C, dim1=1, dim2=2).real.sum(1)
@@ -134,7 +144,7 @@ def chance(pt, strike, flat, Z, member_w, parent, noise, chunk=1 << 22):
                     sorted by strike, within it filter by filter in the cells' order; no (strike, cell) twice;
       member_w, parent [strikes]: each member's weight and the strike it is a member of (a strike alone: 1 and a number of its own); members of a strike next to each other;
       noise [ntot]: the level that is noise (the floor and the noise surfaces), correlated over a patch as white noise through its filter."""
-    C, own, _ = _moments(pt, strike, flat, Z, member_w, parent, noise, chunk)
+    C, own, _, _ = _moments(pt, strike, flat, Z, member_w, parent, noise, chunk)
     m = _tr(C)
     return m, _over(_sq(C) - own, m)
 
@@ -154,22 +164,45 @@ def gauss_log(lam):
     return f.sum(-1) * (x[1] - x[0])
 
 
-def bias(pt, strike, flat, Z, member_w, parent, noise, chunk=1 << 22, room=None):
+def _miss_n(pt, n):
+    """[nf] as Patches.miss for the mean of n microphones' independent noises: the eigenvalues n times over, each over n."""
+    gr = pt.gr
+    if getattr(gr, "_miss_n", (None, None))[:2] != (pt.P, n):
+        P, dev = pt.P, pt.w.device
+        lag = torch.arange(P, device=dev)[:, None] - torch.arange(P, device=dev)[None]
+        R = torch.where(lag[None] >= 0, pt.rho[:, lag.abs()], pt.rho[:, lag.abs()].conj())
+        lam = (torch.linalg.eigvalsh(R).clamp(min=0) / P).repeat(1, n) / n
+        gr._miss_n = (P, n, gauss_log(lam) - log_bias((lam ** 2).sum(1)))
+    return gr._miss_n[2]
+
+
+def bias(pt, strike, flat, Z, member_w, parent, noise, chunk=1 << 22, room=None, indep=None):
     """[pt.n] the mean of a patch's log reading where the model is the truth (chance()'s arguments). Two kinds of chance: phases and noise, taken as a gamma of the patch's mean and variance (where
     the noise carries the patch the gamma's known miss on that filter's noise taken out: the noise alone is Gaussian, its mean log exact, gauss_log; by the square of the noise's share, its share of
     the variance); and which member a strike is, a choice among a few: for the strike whose members scatter most in the patch the mean over its members is taken as it is, each member's own mean and
     variance under the gamma (2026-12-15: with the members in the gamma too, key 60 v100 read 0.3 dB loud; the other strikes' members stay in it). room: a room's level (not in `noise`) and its hold, [ntot] both (_moments)."""
-    C, own, (top, to, tC) = _moments(pt, strike, flat, Z, member_w, parent, noise, chunk, room)
+    # MICS > 1 (2026-12-18, brief_mm4.txt): the reading is the mean of MICS microphones' powers. The strikes, the ring and the notes' noises reach every microphone as one sound (their image aside,
+    # which the model does not hold): their part of the variance as with one. indep (a part of `noise`: the recording's hiss) and the room are independent between the microphones: of |C|^2, which
+    # is |Cs|^2 + 2 <Cs, Ci> + |Ci|^2, the last two terms over MICS; the noise's known miss that of a mean of MICS independent noises where indep carries the noise.
+    two = MICS > 1 and indep is not None
+    C, own, (top, to, tC), Ci = _moments(pt, strike, flat, Z, member_w, parent, noise, chunk, room, indep if two else None)
     m = _tr(C)
     nz = _gather(pt.n, pt.of[pt.on], noise.double()[pt.on])
+    if two:
+        sq = lambda X: (_sq(X) + (MICS - 1) * _sq(X - Ci)) / MICS
+        u = (_gather(pt.n, pt.of[pt.on], indep.double()[pt.on]) / nz.clamp(min=1e-300)).clamp(0, 1)
+        miss = pt.miss[pt.pf] * (1 - u) + _miss_n(pt, MICS)[pt.pf] * u
+    else:
+        sq, miss = _sq, pt.miss[pt.pf]
 
     def one(mean, V, k):                                                                   # the mean log of a patch of that mean and variance, in patches k
-        return torch.log(mean.clamp(min=1e-300)) + log_bias(V) + pt.miss[pt.pf[k]] * (nz[k] / mean.clamp(min=1e-300)).clamp(max=1.0) ** 2
+        return torch.log(mean.clamp(min=1e-300)) + log_bias(V) + miss[k] * (nz[k] / mean.clamp(min=1e-300)).clamp(max=1.0) ** 2
     al = torch.arange(pt.n, device=m.device)
-    out = one(m, _over(_sq(C) - own, m), al)
+    out = one(m, _over(sq(C) - own, m), al)
     if bool((top >= 0).any()):
         Cr = torch.where((top >= 0)[:, None, None], C - tC, C)                             # without that strike
-        mr, vr = _tr(Cr).clamp(min=0), (_sq(Cr) - (own - to)).clamp(min=0)
+        mr, vr = _tr(Cr).clamp(min=0), (sq(Cr) - (own - to)).clamp(min=0)
+        Cx = Cr if not two else Cr - Ci * (1 - 1 / MICS)                                    # a member's cross term with the independent part: over MICS
         left = (top >= 0).double()                                                         # the weight of the members not followed here: silent
         mix = torch.zeros_like(out)
         for us, up, D in _runs(pt, strike, flat, Z, parent, chunk):
@@ -177,7 +210,7 @@ def bias(pt, strike, flat, Z, member_w, parent, noise, chunk=1 << 22, room=None)
             us, up, D = us[k], up[k], D[k]
             w = member_w[us]
             mean = mr[up] + (D.real ** 2 + D.imag ** 2).sum(1) / w
-            var = vr[up] + 2 * torch.einsum("ka,kab,kb->k", D.conj(), Cr[up], D).real / w
+            var = vr[up] + 2 * torch.einsum("ka,kab,kb->k", D.conj(), Cx[up], D).real / w
             mix.index_add_(0, up, w * one(mean, _over(var.clamp(min=0), mean), up))
             left.index_add_(0, up, -w)
         left = left.clamp(min=0)

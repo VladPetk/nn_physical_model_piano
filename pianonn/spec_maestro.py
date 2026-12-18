@@ -17,7 +17,7 @@ import math
 import numpy as np
 import torch
 
-from . import spec_eval as ev, spec_gen as sg, spec_music2 as m2
+from . import spec_cost as sc, spec_eval as ev, spec_gen as sg, spec_music2 as m2
 
 SR, KM, RDT = ev.SR, sg.KM, m2.RDT
 F32, F64, C64, C128 = torch.float32, torch.float64, torch.complex64, torch.complex128
@@ -84,16 +84,29 @@ def curve(v, f, knots):
 # ---------------------------------------------------------------- the floor
 
 class FloorRead:
-    """A recorded file's floor from its pauses. ys: the stretches [n] (one channel) where nothing sounds. S (one-sided density per Hz of full scale^2) on f: the smooth part; lines [(Hz, mean square)]."""
+    """A recorded file's floor from its pauses. ys: the stretches [n] (one channel) or [n, channels] where nothing sounds (2026-12-18, brief_mm4.txt: with two channels every frame's power is the mean of
+    the channels' powers, the rest as with one). S (one-sided density per Hz of full scale^2) on f: the smooth part; lines [(Hz, mean square)]."""
 
     def __init__(self, ys, n=24000, over=8.0):
         from scipy.ndimage import median_filter
         w = np.hanning(n)
-        X = np.concatenate([np.stack([np.abs(np.fft.rfft(y[a:a + n] * w)) ** 2 for a in range(0, len(y) - n + 1, n // 2)]) for y in ys if len(y) >= n]) * 2 / (SR * (w ** 2).sum())
+        if ys[0].ndim == 1:
+            X = np.concatenate([np.stack([np.abs(np.fft.rfft(y[a:a + n] * w)) ** 2 for a in range(0, len(y) - n + 1, n // 2)]) for y in ys if len(y) >= n]) * 2 / (SR * (w ** 2).sum())
+            under = 0.5772                                                                 # noise's log averages that much under its level; a steady line's does not
+        else:                                                                              # two channels: the mean of their powers. Its noise's log averages under its level by the exact mean log of
+            Z = np.concatenate([np.stack([np.fft.rfft(y[a:a + n] * w[:, None], axis=0) for a in range(0, len(y) - n + 1, n // 2)]) for y in ys if len(y) >= n])     # [frames, bins, ch]
+            X = (np.abs(Z) ** 2).mean(2) * 2 / (SR * (w ** 2).sum())                       # a sum of exponentials whose weights are the eigenvalues of the channels' cross-spectrum over its trace
+            Cx = np.einsum("tfa,tfb->fab", Z, Z.conj()) / len(Z)                           # (one channel: Euler's constant, as above; two independent alike: 0.27; the same sound in both: 0.58),
+            Cx = np.stack([np.stack([np.convolve(Cx[:, a, b].real, np.ones(21) / 21, "same") + 1j * np.convolve(Cx[:, a, b].imag, np.ones(21) / 21, "same")
+                                     for b in range(Cx.shape[2])], 1) for a in range(Cx.shape[1])], 1)      # the cross-spectrum over 21 bins (17.5 Hz)
+            lam = np.clip(np.linalg.eigvalsh(Cx), 0, None)
+            lam = lam / np.maximum(lam.sum(1, keepdims=True), 1e-300)
+            from .spec_cost import gauss_log
+            under = -torch.cat([gauss_log(q) for q in torch.as_tensor(lam).split(500)]).numpy()                               # [bins] (2026-12-18, brief_mm4.txt 2: with the constant the mean power's floor read ~1.3 dB high)
         f = np.fft.rfftfreq(n, 1 / SR)
         self.frames = len(X)
         S0 = np.exp(np.log(np.maximum(X, 1e-30)).mean(0))                                  # the mean of the logs: a knock in one frame hardly moves it
-        S = S0 * math.exp(0.5772)                                                          # noise's log averages that much under its level; a steady line's does not
+        S = S0 * np.exp(under)
         L = 10 * np.log10(S)
         med, low = median_filter(L, 51), f < 60
         med[low] = median_filter(L, 9)[low]                                                # the spectrum falls fast down there
@@ -852,9 +865,9 @@ class Song(m2.Song):
         return p, Q, noise, x
 
     def bias(self, pt, out):
-        """The floor's lines are tones, beside the ring's."""
+        """The floor's lines are tones, beside the ring's. With two microphones (spec_cost.MICS > 1) the smooth floor (the recording's hiss) is independent between them."""
         s, flat, Z, En, Er = out
-        return super().bias(pt, (s, flat, Z, En - self.ln, Er + self.ln))
+        return super().bias(pt, (s, flat, Z, En - self.ln, Er + self.ln), indep=(self.fl - self.ln) if sc.MICS > 1 else None)
 
     def cost(self, m, q=None, seed=0, grad=True, held=None):
         """spec_music2.Song.cost on the window's span, the floor's numbers with their gradient."""

@@ -18,6 +18,12 @@ recording (the reset of 2026-11-11).
   (`docs/likelihood.md` 15, "Who judges what").
 - Real time is not a constraint for now (the owner, 2026-12-06): "Not quite real time is fine for now, let's focus on getting it right".
   The aim keeps it; the work until further word is on the sound, and the real-time form is a later plan.
+- That word came on 2026-12-18. The owner, on `mm4` played in two microphones (`samples/stereo2`): "It's better
+  overall. Though we're at a point where it's hard to tell just by ear. Which is a good thing. I think we can
+  consider this a good alpha version"; "then we commit and move onto optimizing this for vst". So the sound as it
+  stands (`runs/spec_music2/mm4/best.pt` through `pianonn/stereo_play.py`) is the alpha, and the work now is its
+  real-time form. Left open on the sound, not blocking: section 2's stereo paragraph (the bass's late cells in
+  `mm4`, the image learnt from the two channels, the player's width).
 
 ## 2. The direction (the owner, 2026-12-02; the rule on what is kept from Pianoteq corrected 2026-12-04)
 
@@ -259,6 +265,33 @@ recording (the reset of 2026-11-11).
   beyond a draw), stopped by the clock while still falling; key 24's damper slows to about half the Steinway's in all
   three runs, the cause not known. Eight demonstrations of known piano behaviour: `samples/demos_mm3`
   (`scratch/redesign/demos.py`). Next: stereo, its design first.
+  Stereo (2026-12-17/18; throwaway renders of `mm3` in `scratch/stereo/` and `scratch/seat/`, nothing trained; the
+  owner's blind listening, one listener, mostly one excerpt): the piano split between two microphones by a simulated
+  soundboard, in the room `mm3` learnt, "sounds good", ahead of the one-channel work; `mm3` dry in one channel
+  preferred to Pianoteq's dry Steinway; a made small room of box echoes the worst wherever it appeared ("hollow",
+  "underwater"), the same room as a smooth random tail better, no room worst; removing the microphones' phase
+  differences mildly worse; repairs for what (L + R) / 2 took from the levels not told apart. The player's seat
+  tried and parked (heard as wrong; never tested with a sound room). No recordings were needed for any of it. Built
+  (brief `scratch/redesign/brief_stereo.txt`; `pianonn/stereo_play.py`, `scripts/stereo_play.py`): a two-channel
+  player for `mm3` at the audience's place with smooth rooms that can be changed (`as_recorded` = `mm3`'s learnt
+  room, `small`, `hall`, `none`); listening set `samples/stereo1`, not yet judged by the owner. Read on that set
+  (run, 5 excerpts): the model 1-3 dB under the recording from 500 Hz to 8 kHz, which is what (L + R) / 2 took from
+  the recording there (2.1 / 1.8 / 2.5 / 2.5 dB by octave); the recording's 8-12 kHz is its hiss, not the piano
+  (with the learnt hiss on, the model is 1.2-2.2 dB under, 2 excerpts). `mm4` (brief
+  `scratch/redesign/brief_mm4.txt`; switch `two=1`): the same one-channel cost on the mean of the two channels'
+  cell powers, so the piano's level is no longer what the sum left; no image is learnt. Known answer (`mm3` played
+  by the stereo player, 4 windows): the cost's least sits +0.08 dB from the truth, against -2.57 dB for the sum;
+  leaves out MAESTRO's real image. Run 2026-12-18 (`runs/spec_music2/mm4`, 163 steps, 2.0 GPU h from `mm3/best`,
+  stopped by the clock while still gaining; the baseline `mm4/base` is `mm3`'s piano with only the recording side
+  refitted, 52 steps, stalled): unseen music 0.190 a cell against the baseline's 0.217 (10 windows). The notes
+  moved: partials at 1-4 kHz up 1.3-1.5 dB (median; 88 keys), with the colour 2.3-2.5 dB, which is what the sum
+  had taken. Worse than the baseline below 250 Hz, most in the late cells at 125-250 Hz (0.631 -> 0.838, above its
+  own start 0.759): open. "dB beyond a draw" reads 0.00 for both under this target (the judge's draw is one
+  channel): it cannot see the difference. Listening set `samples/stereo2` (`mm3` against `mm4`, blind): the owner
+  heard `mm4` as "better overall", hard to tell apart by ear (one excerpt named, excerpt 5; `mm4` is 0.7-1.1 dB
+  louder in the set). Not built: reading the image from the two channels (scoped and reviewed 2026-12-18; the
+  smallest first step would be a linear read of each key's partials' ratios with `mm4` held, on the player's
+  render first).
 - **The order from here** (the owner, 2026-12-15): no polishing of the Steinway's music ("polishing steinway
   achieves little"): "we see if we can learn from music rather than individual notes and then move directly onto a
   very different piano (Blüthner exaggerated)"; "All these res on/off etc gotta go. only different piano is

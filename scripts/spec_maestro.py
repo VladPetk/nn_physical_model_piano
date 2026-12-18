@@ -59,9 +59,17 @@ def sides(w):
     return [(p, t0, a, c), (p, t0, c, b)]
 
 
+TWO = False                      # (2026-12-18, brief_mm4.txt; switches(): two=1) the recording read in both channels: a cell's level the mean of the two channels' powers, the floor read on the same; False: (L + R) / 2
+
+
+def channels(y):
+    """A read's [n, 2] as the training takes it: (L + R) / 2, or with TWO both channels."""
+    return y if TWO else y.mean(1)
+
+
 def pauses(wait=2.5, least=1.0):
-    """{file: [stretches]} of one channel where nothing has sounded for `wait` s (after the last damper), the pieces' starts left out."""
-    f = DATA + "pauses.pkl"
+    """{file: [stretches]} of one channel ((L + R) / 2; TWO: [n, 2] both) where nothing has sounded for `wait` s (after the last damper), the pieces' starts left out."""
+    f = DATA + ("pauses2.pkl" if TWO else "pauses.pkl")
     if not os.path.exists(f):
         from pianonn.spec_damper import SR as _  # noqa: F401
         o = {i: [] for i in range(len(FILES))}
@@ -79,7 +87,7 @@ def pauses(wait=2.5, least=1.0):
             for i in range(len(N) - 1):
                 a, b = end[i] + wait, N[i + 1, 1] - 0.05
                 if b - a >= least:
-                    o[file_of(p)].append(sf.read(ROOT + f"audio/{p}.flac", start=int(a * SR), stop=int(b * SR), dtype="float64", always_2d=True)[0].mean(1))
+                    o[file_of(p)].append(channels(sf.read(ROOT + f"audio/{p}.flac", start=int(a * SR), stop=int(b * SR), dtype="float64", always_2d=True)[0]))
         os.makedirs(DATA, exist_ok=True)
         pickle.dump(o, open(f, "wb"))
     return pickle.load(open(f, "rb"))
@@ -87,7 +95,7 @@ def pauses(wait=2.5, least=1.0):
 
 def piece_pauses(wait=2.5, least=1.0):
     """{piece (file, number): [stretches]}: pauses() kept by piece (the same stretches)."""
-    f = DATA + "pauses_piece.pkl"
+    f = DATA + ("pauses_piece2.pkl" if TWO else "pauses_piece.pkl")
     if not os.path.exists(f):
         o = {}
         for q in PIECES:
@@ -105,7 +113,7 @@ def piece_pauses(wait=2.5, least=1.0):
             for i in range(len(N) - 1):
                 a, b = end[i] + wait, N[i + 1, 1] - 0.05
                 if b - a >= least:
-                    o[q].append(sf.read(ROOT + f"audio/{p}.flac", start=int(a * SR), stop=int(b * SR), dtype="float64", always_2d=True)[0].mean(1))
+                    o[q].append(channels(sf.read(ROOT + f"audio/{p}.flac", start=int(a * SR), stop=int(b * SR), dtype="float64", always_2d=True)[0]))
         pickle.dump(o, open(f, "wb"))
     return pickle.load(open(f, "rb"))
 
@@ -113,6 +121,46 @@ def piece_pauses(wait=2.5, least=1.0):
 LATE_HOLD = 0.0                  # brief_room.txt 3 (switches(): late_hold=)
 FLOOR_PIECE = False              # (2026-12-17, brief_faults F3, the designer's yes) the floor under 125 Hz from each piece's own pauses (above 177 Hz the file's, between them a blend); False: the file's, as mm1
 FP_LO, FP_HI, FP_LEAST = 125.0, 177.0, 4.0                                                 # Hz, Hz, s of pauses a piece needs (else the file's)
+
+
+_LINES = {}
+
+
+def floor_lines(two):
+    """[[Hz of every line] a file] of the floors as read with TWO = two."""
+    if two not in _LINES:
+        was = TWO
+        globals()["TWO"] = two
+        try:
+            _LINES[two] = [[h for h, _ in sh.FloorRead(q).lines] for _, q in sorted(pauses().items())]
+        finally:
+            globals()["TWO"] = was
+    return _LINES[two]
+
+
+def other_reading(z):
+    """A save made with the recording read otherwise than now (a save from before TWO reads (L + R) / 2): its h.ln (and its centre h0["ln"]), one number a floor line, moved onto this reading's
+    lines by frequency: a line within 2 Hz of one of the save's takes that one's, the others their centre 0 (2026-12-18, brief_mm4.txt 2: the mean power's floor has other lines). Else z as it is."""
+    if bool(z.get("two", False)) == TWO:
+        return z
+    old, new = floor_lines(bool(z.get("two", False))), floor_lines(TWO)
+    z = dict(z, t=dict(z["t"]), h0=dict(z["h0"]))
+    for name, d in (("t", "h.ln"), ("h0", "ln")):
+        v = z[name][d]
+        o = torch.zeros(len(new), max(len(q) for q in new), dtype=v.dtype)
+        for f, (a, b) in enumerate(zip(old, new)):
+            for j, h in enumerate(b):
+                i = int(np.argmin(np.abs(np.array(a) - h))) if a else -1
+                if i >= 0 and abs(a[i] - h) <= 2.0:
+                    o[f, j] = v[f, i]
+        z[name][d] = o
+    z["moved_ln"] = True
+    return z
+
+
+def levels2(cells, y):
+    """[ntot] the mean over the channels of each channel's cell levels; y [T, channels]."""
+    return sum(cells.levels(y[:, c]) for c in range(y.shape[1])) / y.shape[1]
 
 
 class Session:
@@ -218,8 +266,8 @@ class Session:
 
     def levels(self, p, t0):
         if (p, t0) not in self.A:
-            y = sf.read(ROOT + f"audio/{p}.flac", start=int(round(t0 * SR)), frames=M.DUR * SR, dtype="float64", always_2d=True)[0].mean(1)
-            self.A[(p, t0)] = self.cells.levels(y).float().cpu()
+            y = channels(sf.read(ROOT + f"audio/{p}.flac", start=int(round(t0 * SR)), frames=M.DUR * SR, dtype="float64", always_2d=True)[0])
+            self.A[(p, t0)] = self.cells.levels(y).float().cpu() if y.ndim == 1 else levels2(self.cells, y).float().cpu()
         return self.A[(p, t0)]
 
     def song(self, w, rec=True):
@@ -307,8 +355,10 @@ def switches(o, log=None):
         sh.SD["h.dec"] = float(o["sd_dec"])
     sh.ROOM_FADES = tuple(float(x) for x in o["room_fades"].split(",")) if o.get("room_fades") else None      # brief_room.txt 1: the room a bank of fades
     globals()["LATE_HOLD"] = float(o.get("late_hold", 0.0))                                   # brief_room.txt 3: what all keys' late strike noise 10 dB up costs a cell (0: off); its sd set in cmd_more
+    globals()["TWO"] = o.get("two", "0") == "1"                                               # brief_mm4.txt: the recording's cells the mean of the two channels' powers, the floor read on it, the bias for two microphones
+    sh.sc.MICS = 2 if TWO else 1
     if log:
-        log(f"   the room's fades {sh.ROOM_FADES or 'one, as mm2'} (s of T60), the late strike noise held {LATE_HOLD or 'no'} (a cell for 10 dB up)")
+        log(f"   the room's fades {sh.ROOM_FADES or 'one, as mm2'} (s of T60), the late strike noise held {LATE_HOLD or 'no'} (a cell for 10 dB up); the recording {'the mean of the two channels powers' if TWO else '(L + R) / 2'}")
     if log:
         log(f"   the switches: the note times' uncertainty {1e3 * sh.JITTER:.1f} ms, the neighbours' prior {sh.NEIGHBOURS}, the room's decay prior sd {sh.SD['h.dec']}, the damper's law free {sh.FREE_LAW} (sd {sh.SD['l.law']} dB), the ring held {sh.RING_HOLD}, its gap with a gradient {sh.GAP_GRAD}, its pairs from the tuning {sh.RING_TUNING or 'as tuned'}, its free decay {sh.RING_DECAY or 'its own numbers'}, the floor by piece {FLOOR_PIECE}, the tuning's steps {P.LR['x.cents']} cents, {P.LR['x.strc']} log")
 
@@ -537,7 +587,7 @@ class Run:
         m, S = self.m, self.S
         c = lambda d: {k: v.detach().cpu() for k, v in d.items()}
         return dict(t=c(m.t), at0=c(m.at0), h0=c(m.h0), sf0=c(m.sf0), net0=m.net0.cpu(), tunable=m.tunable, opt=self.opt.state_dict() if self.opt else None, off=S.off, law=S.law, law_f=S.law_f, pedal=S.pedal,
-                    vel=S.vel, train=self.train, stall_ws=self.stall, step=self.step, stage=self.stage, spent=self.spent + time.perf_counter() - self.t0, hist=self.hist, reads=self.reads, notes=NOTES, lr=self.lr, doing=self.doing, extra=dict(self.extra))
+                    vel=S.vel, two=TWO, train=self.train, stall_ws=self.stall, step=self.step, stage=self.stage, spent=self.spent + time.perf_counter() - self.t0, hist=self.hist, reads=self.reads, notes=NOTES, lr=self.lr, doing=self.doing, extra=dict(self.extra))
 
     def save(self, name="last"):
         f = f"{OUT}{RUN}/{name}.pt"
@@ -545,6 +595,7 @@ class Run:
         os.replace(f + ".new", f)
 
     def load(self, z):
+        z = other_reading(z)
         m, S, dev = self.m, self.S, self.S.dev
         with torch.no_grad():
             for k, v in z["t"].items():
@@ -562,7 +613,7 @@ class Run:
         if z["opt"]:                                                                       # by the numbers' names: a save from before a number was added still loads
             was = {g["name"]: z["opt"]["state"].get(g["params"][0]) for g in z["opt"]["param_groups"]}
             now = self.opt.state_dict()
-            now["state"] = {g["params"][0]: was[g["name"]] for g in now["param_groups"] if was.get(g["name"]) is not None}
+            now["state"] = {g["params"][0]: was[g["name"]] for g in now["param_groups"] if was.get(g["name"]) is not None and not (z.get("moved_ln") and g["name"] == "h.ln")}
             self.opt.load_state_dict(now)
 
     def optimizer(self, only=None):
@@ -1652,7 +1703,7 @@ def cmd_more(o, log):
                 for k in ("x.cents", "x.strc"):
                     m.t[k].copy_(torch.stack([torch.load(f"{OUT}{o['from'].split('/')[0]}/{f}", weights_only=False, map_location="cpu")["t"][k] for f in fs]).mean(0).to(m.t[k]))
                 log(f"   the tuning at the mean of {len(fs)} reads ({fs[0]} .. {fs[-1]})")
-        if o.get("reset") or sh.ROOM_FADES:
+        if o.get("reset") or (sh.ROOM_FADES and "h.bank" not in y["t"]):                  # (2026-12-18: a save that has its bank keeps it)
             reset_room(R, y, torch.load(f"{OUT}{o['reset']}.pt", weights_only=False) if o.get("reset") else None, log)
         if small is not None:
             R.train, R.stall = [R.train[j] for j in small], R.stall[:2]
@@ -1681,7 +1732,8 @@ def cmd_more(o, log):
             if best >= float(o["check"]):
                 log(f"!! the stall windows not under {float(o['check']):.4f} by step 200 (best {best:.5f}): going on, as the designer asks")
                 open(f"{OUT}{RUN}/check200.txt", "w").write(f"not under {o['check']} by step 200: best {best:.5f}\n")
-        why = R.leg(50 if k == 0 else 150, f"leg {k}", stall=True, until=until, after=int(o.get("stall_after", 0)), every=int(o.get("every", 50)))       # (the first 50 steps so that a leg ends at step 200, where check is read)
+        why = R.leg(50 if k == 0 else 150, f"leg {k}", stall=True, until=until, after=int(o.get("stall_after", 0)), every=int(o.get("every", 50)),
+                    only=tuple(o["only"].split(",")) if o.get("only") else None)        # only=h.gain,h.col,..: no step for the other numbers (brief_mm4.txt's baseline)       # (the first 50 steps so that a leg ends at step 200, where check is read)
         k += 1
         R.extra["leg"] = k
         R.doing = None
@@ -1702,6 +1754,7 @@ TAU = (0, .01, .02, .04, .08, .16, .32, .64, 1.28, 99)
 
 def set_state(S, m, z):
     """The session and the numbers as a saved state has them (the times of the held-out windows aside)."""
+    z = other_reading(z)
     with torch.no_grad():
         for k, v in z["t"].items():
             if k in m.t:
@@ -1801,7 +1854,12 @@ def cmd_judge(o, log):
     for nm in ("found", "given", "start"):
         set_state(S, m, z1 if nm == "start" else z)
         S.off = {}
-        if nm == "found":
+        if nm == "found" and o.get("times"):                                              # times=RUN: that run's found times (its times_judge.npz), not found again (brief_mm4.txt 4)
+            y = np.load(OUT + o["times"] + "/times_judge.npz")
+            S.off = {(k.rsplit("@", 1)[0], float(k.rsplit("@", 1)[1])): y[k] for k in y.files}
+            assert all((w[0], w[1]) in S.off for w in ws), "that run's times do not cover these windows"
+            log(f"   the found times: {o['times']}'s")
+        elif nm == "found":
             find_times(S, m, ws, log)
             np.savez(d + "times_judge.npz", **{f"{p}@{t}": v for (p, t), v in S.off.items()})
         for i, w in enumerate(ws):
@@ -1887,22 +1945,24 @@ def listen(S, m, z, log, D, note="", sweep_=None, even=None):
     Y, key = [], []
     for i, (nm, (w, su, so, v, n)) in enumerate(E.items()):
         s = S.song(w).to(S.dev).place(m)
-        rec = sf.read(ROOT + f"audio/{w[0]}.flac", start=int(round(w[1] * SR)), frames=M.DUR * SR, dtype="float64", always_2d=True)[0].mean(1)
+        rec = channels(sf.read(ROOT + f"audio/{w[0]}.flac", start=int(round(w[1] * SR)), frames=M.DUR * SR, dtype="float64", always_2d=True)[0])      # TWO: both, read as the mean of their powers
         Y.append((rec, s.draw(m, np.random.default_rng([i, 17]), even=even), np.sort(s.win.on[(s.win.on > 0) & (s.win.on < 29.5)])))
         let_go(m)
         s.to("cpu")
         key.append(f"excerpt{i + 1}: {nm}: {w[0].split('AUDIO_')[1]}, {w[1]:.0f}-{w[1] + 30:.0f} s; {n} strikes, the forty hardest of velocity {v:.0f} on average, the sustain down {100 * su:.0f} % of the time, the soft pedal {100 * so:.0f} %")
     a = 10 ** (-1 / 20) / max(max(np.abs(x).max(), np.abs(y).max()) for x, y, _ in Y)
+    pw = lambda x: x ** 2 if x.ndim == 1 else (x ** 2).mean(1)                             # a two-channel file read as the mean of its channels' powers
     edges, tw = (0, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 12001), ((-30, 0), (0, 40), (40, 150), (150, 600), (600, 2000))
 
     def band(x, lo, hi):
         f = np.fft.rfftfreq(len(x), 1 / SR)
-        return np.fft.irfft(np.where((f >= lo) & (f < hi), np.fft.rfft(x), 0), len(x))
+        k = (f >= lo) & (f < hi)
+        return np.fft.irfft(np.where(k if x.ndim == 1 else k[:, None], np.fft.rfft(x, axis=0), 0), len(x), axis=0)
 
     def read(x, on):
         r = []
         for lo, hi in zip(edges[:-1], edges[1:]):
-            y = band(x, lo, hi) ** 2
+            y = pw(band(x, lo, hi))
             row = [y.sum()]
             for p, q in tw:
                 i = np.concatenate([np.arange(int(t * SR) + int(p * SR / 1000), int(t * SR) + int(q * SR / 1000)) for t in on])
@@ -1919,7 +1979,7 @@ def listen(S, m, z, log, D, note="", sweep_=None, even=None):
             F_["known bad (a hiss 9 dB over its own 4-8 kHz)"] = g + h * np.sqrt(np.mean(band(g, 4000, 8000) ** 2) / np.mean(h ** 2)) * 10 ** (9 / 20)
         for nm, v in F_.items():
             d = 10 * np.log10(read(v, on) / read(r, on))
-            log(f"   excerpt{i + 1} {nm} over the recording, dB: whole {10 * np.log10((v ** 2).sum() / (r ** 2).sum()):+.1f}, the peak {20 * np.log10(np.abs(v).max() / np.abs(r).max()):+.1f}; by band (whole | around the strikes {tw} ms): "
+            log(f"   excerpt{i + 1} {nm} over the recording, dB: whole {10 * np.log10(pw(v).sum() / pw(r).sum()):+.1f}, the peak {20 * np.log10(np.abs(v).max() / np.abs(r).max()):+.1f}; by band (whole | around the strikes {tw} ms): "
                 + "; ".join(f"{e} {x[0]:+.1f} | " + " ".join(f"{q:+.1f}" for q in x[1:]) for e, x in zip(edges[:-1], d)))
     open(D + "what.txt", "w", encoding="utf-8").write(
         "MAESTRO's Yamaha (Recital17-19 of 2018) in one channel, pieces the model never trained on. excerptN_recording.wav: the recording, (L + R) / 2. excerptN_model.wav: the model: its keys started from the Steinway's\n"
