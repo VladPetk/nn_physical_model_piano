@@ -30,7 +30,7 @@ OCT = (31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 12000)
 
 def load(run="mm3/best"):
     SM.RUN = run.split("/")[0]
-    SM.switches(SWITCHES if SM.RUN == "mm3" else {}, None)
+    SM.switches(dict(SWITCHES, **({"two": "1"} if SM.RUN == "mm4" else {})) if SM.RUN in ("mm3", "mm4") else {}, None)   # mm4: as scratch/mm4/render2.py rendered samples/stereo2
     S = SM.begin()
     m = S.numbers()
     m.tunable = np.zeros(len(m.keys), bool)

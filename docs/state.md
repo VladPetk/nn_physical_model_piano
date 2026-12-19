@@ -7,7 +7,8 @@ direction or a result changes, it changes here. Labels as elsewhere: run, read, 
 
 A real-time piano player from MIDI that sounds like a real piano over the whole playing range: a few ms of lag, one
 core of "a typical laptop from the last five years or so" (the owner, 2026-11-28). Realism, not a match to one
-recording (the reset of 2026-11-11).
+recording (the reset of 2026-11-11). More than one core may be used (the owner, 2026-12-19: "Probably all modern
+computers have multiple cores. So we can spread the work smartly"); the lag stays a few ms.
 - Not Pianoteq-like. The owner: "Pianoteq doesn't actually sound like real piano. I mean, it's very good, but it's
   not insane."
 - Not a sum of independent notes. Sampling single notes "removes all the life from the sound - all the
@@ -24,6 +25,29 @@ recording (the reset of 2026-11-11).
   stands (`runs/spec_music2/mm4/best.pt` through `pianonn/stereo_play.py`) is the alpha, and the work now is its
   real-time form. Left open on the sound, not blocking: section 2's stereo paragraph (the bass's late cells in
   `mm4`, the image learnt from the two channels, the player's width).
+- The real-time form, first night (2026-12-18/19; builders' runs, the files and levels checked by the designer;
+  nothing judged by ear yet; briefs `scratch/redesign/brief_live.txt`, `brief_vst2.txt`; today's render surveyed in
+  `scratch/vst_scope/survey.txt`). The reference: `pianonn/live.py` (`scripts/live.py`, `tests/test_live.py`), `mm4`
+  from MIDI events in time order with nothing from later; fed today's knots its rows equal today's to rounding;
+  against today's render the largest octave is 0.7-2.0 dB an excerpt where two of today's seeds differ by 1.2-2.8
+  (`scratch/live/differences.txt`). The engine: `vst2/` (an offline renderer, a standalone and a VST3, latency
+  4.0 ms; the old `vst/` untouched), matching the reference part by part within about 1 dB by octave
+  (`scratch/vst2/differences.txt`); excerpt 5 on one core of an i7-14700K: 16 % mean, worst 64-sample block 45 %
+  on a P-core; 37 % and 89 % on an E-core (`scratch/vst2/cpu.txt`). Listening sets `samples/live1` (today's render
+  against the live form; four rooms; pruning) and `samples/live1_cpp`. Found on the way, open: the damper law's
+  row is chosen by the hold up to the landing, which a live player cannot know under the pedal (the stand-in, "the
+  hold so far", moves late levels by 3.4-3.7 dB at the 95 % mark on the pedalled excerpts, worst 12.5 dB); today's
+  context reads the pedal before or after a message that sits on a knot by a rounding accident, half each (the
+  training saw that too); causal noise bands are late at the bottom (half the energy 200 ms after the event at
+  25 Hz); the room's cost (2 paths 123 %, 4 paths 144 % worst block on the E-core), so one path wants to be enough.
+  Two cores (2026-12-19, the builder's runs, `scratch/vst2/cpu.txt` "MORE THAN ONE CORE" and "TWO CORES"; brief
+  `scratch/redesign/brief_vst2_cores.txt`; build `vst2/build_mt`, a "Cores" choice 1 | 2, default 1): the ring's
+  grid step and the pedal's knots made on one worker, each applied at a fixed sample (pedal knots a fixed 8.0 ms
+  late), so one and two cores give the same samples (55 of 55 stress renders byte-identical, checked by the
+  designer from the hashes; AddressSanitizer clean). Excerpt 5 on an E-core, the audio thread: the pair 25 % mean,
+  worst block 65-81 %; Even-1 31 %, 74-79 %. Fixed on the way, also in the one-core engine: the ring's last row
+  played stack garbage after all-notes-off (`vst2/build_plugin` not rebuilt). Not built: the room's tail on the
+  worker (the room is chosen by ear first).
 
 ## 2. The direction (the owner, 2026-12-02; the rule on what is kept from Pianoteq corrected 2026-12-04)
 
