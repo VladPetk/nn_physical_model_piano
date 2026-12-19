@@ -404,8 +404,10 @@ class Window:
         bon = np.array([float(q["bon"].detach()) for q in Q])[self.pair]
         dn = np.array([float(q["dn"].detach()) if "dn" in q else 0.0 for q in Q])[self.pair]
         tint = getattr(self, "tint", None)                                                 # a recording's colour (pianonn/spec_maestro.py), dB: "body" [M], "band" [NB]; None: none
-        t, db, ph, tau = [self.on + bon], [st("bdb_s") + soft_b], [st("bph_s")], [st("tau")]
-        noise = [(self.on + self.ham_s + dn, sg.tie_knots(fv * 10 ** ((st("ns") + soft_n[:, :, None]) / 10), sg.NOISE_KS), sg.NOISE_KS)]
+        U = getattr(self, "kd_u", None)                                                    # [the window's keys] dB, every strike of the key and its key-up at it (spec_maestro.KEYPLACE); None: none
+        u = (lambda s: 0.0) if U is None else (lambda s: U[torch.as_tensor(self.ki[s], device=dev)])
+        t, db, ph, tau = [self.on + bon], [st("bdb_s") + soft_b + (0.0 if U is None else u(slice(None))[:, None])], [st("bph_s")], [st("tau")]
+        noise = [(self.on + self.ham_s + dn, sg.tie_knots(fv * 10 ** ((st("ns") + soft_n[:, :, None] + (0.0 if U is None else u(slice(None))[:, None, None])) / 10), sg.NOISE_KS), sg.NOISE_KS)]
         # the key-ups that land
         pv_up = self.pv[np.clip(np.searchsorted(self.pt, self.up + 1e-6, side="right") - 1, 0, len(self.pv) - 1)]
         s = np.nonzero((self.up < end) & (pv_up < 64) & (~self.damped | (np.abs(self.land - self.up) < 2e-3)))[0]
@@ -415,6 +417,8 @@ class Window:
             hx = np.minimum(self.up[s] - self.on[s], 1.0) - sg.HOLD0
             ud = np.array([float((K[int(k)]["updelay"] + K[int(k)]["slide"] * h).detach()) for k, h in zip(self.key[s], hx)])
             gain = torch.stack([K[int(k)]["gain"] for k in self.key[s]]) * torch.as_tensor(hx, dtype=F64, device=dev)
+            if U is not None:                                                              # (the key-up's gain is a loss: the key's level less it)
+                gain = gain - u(s)
             si = torch.as_tensor(s, device=dev)
             t.append(self.up[s] + ud); db.append(st("bdb_u")[si] - gain[:, None]); ph.append(st("bph_u")[si]); tau.append(st("tau")[si])
             noise.append((self.up[s] + ud, fv * 10 ** ((st("nu")[si] - gain[:, None, None]) / 10), sg.NOISE_KU))

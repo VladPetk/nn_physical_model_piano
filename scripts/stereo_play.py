@@ -28,15 +28,24 @@ SWITCHES = dict(neighbours="1,3.3", law="1", ring_tuning="start", ring_decay="ow
 OCT = (31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 12000)
 
 
-def load(run="mm3/best"):
-    SM.RUN = run.split("/")[0]
-    SM.switches(dict(SWITCHES, **({"two": "1"} if SM.RUN == "mm4" else {})) if SM.RUN in ("mm3", "mm4") else {}, None)   # mm4: as scratch/mm4/render2.py rendered samples/stereo2
+def load(run="mm3/best", player=False):
+    """run: RUN/FILE under runs/spec_music2/, or a file ending .pt (brief_even.txt: scratch/even/mm4_level.pt, played with mm4's switches). A save with the keys' levels (x.kl, h.kd) loads with
+    keyplace=1. player (player=1; brief_even.txt D5): the place not played, h.kd at 0 and the room's send by key (h.rk) on its line through each key's six nearest (spec_maestro.line_w)."""
+    path = run if run.endswith(".pt") else f"{SM.OUT}{run}.pt"
+    SM.RUN = "mm4" if run.endswith(".pt") else run.split("/")[0]
+    z = torch.load(path, weights_only=False)
+    sw = dict(SWITCHES, **({"two": "1"} if SM.RUN == "mm4" else {})) if SM.RUN in ("mm3", "mm4") else {}       # mm4: as scratch/mm4/render2.py rendered samples/stereo2
+    SM.switches(dict(sw, **({"keyplace": "1"} if "x.kl" in z["t"] else {})), None)
     S = SM.begin()
     m = S.numbers()
     m.tunable = np.zeros(len(m.keys), bool)
-    z = torch.load(f"{SM.OUT}{run}.pt", weights_only=False)
     SM.set_state(S, m, z)
     S.off = dict(z["off"])
+    if player:
+        with torch.no_grad():
+            if "kd" in m.h:
+                m.h["kd"].zero_()
+            m.h["rk"].copy_(torch.as_tensor(SM.sh.line_w(len(m.keys)), dtype=m.h["rk"].dtype, device=m.h["rk"].device) @ m.h["rk"])
     return S, m, z
 
 
@@ -379,7 +388,7 @@ def check(S, m, z, o, log=print):
 
 if __name__ == "__main__":
     cmd, o = sys.argv[1], dict(a.split("=", 1) for a in sys.argv[2:])
-    S, m, z = load(o.get("run", "mm3/best"))
+    S, m, z = load(o.get("run", "mm3/best"), o.get("player", "0") == "1")
     if cmd == "render":
         render(S, m, o)
     elif cmd == "set":

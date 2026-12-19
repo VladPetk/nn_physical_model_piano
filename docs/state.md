@@ -46,8 +46,27 @@ computers have multiple cores. So we can spread the work smartly"); the lag stay
   late), so one and two cores give the same samples (55 of 55 stress renders byte-identical, checked by the
   designer from the hashes; AddressSanitizer clean). Excerpt 5 on an E-core, the audio thread: the pair 25 % mean,
   worst block 65-81 %; Even-1 31 %, 74-79 %. Fixed on the way, also in the one-core engine: the ring's last row
-  played stack garbage after all-notes-off (`vst2/build_plugin` not rebuilt). Not built: the room's tail on the
-  worker (the room is chosen by ear first).
+  played stack garbage after all-notes-off. Not built: the room's tail on the worker (the room is chosen by ear
+  first). In the plugin since (2026-12-19, `vst2/build_plugin` rebuilt with all of it): a "Cores" control; and a
+  fault mended: changing Cores or the room's form reset the engine's clock under the plugin's anchor, so every
+  note after it sounded late by the time the plugin had run (the owner's "huge lag"; run, an offline plugin test,
+  the control moved at 1.0 s: a note 1.0-1.7 s late before, on time after).
+  The keys' evenness (2026-12-19, after the owner played the plugin: "the keys don't really sound even. Some are
+  louder than others ... also some are noisier than others"; `runs/spec_music2/mm4_level`, its row in
+  `runs/README.md`; nothing trained). Run: every key alone through the engine at MIDI 40/70/100 (264 notes), the
+  first second's A-weighted level against the median of its six nearest keys: `mm4` 2.27 dB rms (worst 6.7),
+  Pianoteq's Steinway notes 1.20; it came in with `mm1` and does not follow a key's strike count. Mended without
+  data: a key's level at the recording's place (`h.kd`, never played) beside the piano's own (`x.kl`); the data
+  sees only their sum, so a solve moves level between them until the piano is even against its neighbours
+  (`mm4_level.pt`: 1.23 dB rms, the attack 2.65 -> 1.45, the judge's cost unchanged). A second save with the decay
+  evened too, one factor a key (`mm4_level_decay.pt`: 1-1.9 s 4.10 -> 2.09 dB rms, the judge's cost +0.0012): the
+  keys heard as noisy were mostly notes that died early (keys 90, 94: 7-14 dB under their neighbours late; key 94's
+  came with the generated keys). Open: which of the three is the alpha is the owner's by ear (plugin copies
+  `Standalone`, `Standalone_level`, `Standalone_level_decay`; the two new ones checked through the offline
+  renderer only); the noise's evenness (evening it without data cost the judge +0.0046: left for a training, the
+  prior `noise_nb` built, not run); the levelling inside a training (`keylevel=N`, built, not run); the start's
+  own unevenness (2.75 dB rms, another pattern); what a flat shift cannot touch (a key's level differing between
+  strengths and windows, 1.78 dB against Pianoteq's 1.04).
 
 ## 2. The direction (the owner, 2026-12-02; the rule on what is kept from Pianoteq corrected 2026-12-04)
 
@@ -1013,7 +1032,10 @@ transfer between pianos then", the owner):
   `grown_lines.py`, `grown_stats.py`, `grown_unison.py`, `grown_lagfit.py`).
 - Stage 2 of the plan: `pianonn/stage2.py` (the exact stereo solve on the GPU, the objective, the onset searches),
   `pianonn/stage2_ctx.py` (dampers, pedals, noises, the attack residual), `pianonn/stage2_rows.py` (open strings,
-  contact, halo, admittance); `scripts/stage2_*.py`; runs in `runs/two_stage/`.
+  contact, halo, admittance); `scripts/stage2_*.py`; its runs (`runs/two_stage/`) were deleted on 2026-12-19 to free
+  the disk (the owner: "old versions of abandoned architectures"), with `runs/gen2`, `runs/spec_music/mended`, most
+  of `runs/spec_music/store` and of `runs/grown/stats` (kept there: `render_off`); their rows in `runs/README.md`
+  stay as the record.
 - Banks and tables: `runs/grown/step3/bank_n54` (88 keys at -54 dBFS), `runs/grown/modal/table_n54`.
 - Data: `data/maestro24k` (all years, 24 kHz); `data/pianoteq/steinway_d_dry` (4,908 isolated strikes: every key,
   12 velocities x 3 takes, pedal, una corda, releases; `docs/pianoteq.md` 2), `steinway_d_dry_music` (93 pieces of

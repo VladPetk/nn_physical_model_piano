@@ -357,6 +357,16 @@ def switches(o, log=None):
     globals()["LATE_HOLD"] = float(o.get("late_hold", 0.0))                                   # brief_room.txt 3: what all keys' late strike noise 10 dB up costs a cell (0: off); its sd set in cmd_more
     globals()["TWO"] = o.get("two", "0") == "1"                                               # brief_mm4.txt: the recording's cells the mean of the two channels' powers, the floor read on it, the bias for two microphones
     sh.sc.MICS = 2 if TWO else 1
+    sh.KEYPLACE = o.get("keyplace", "0") == "1"                                              # brief_even.txt D1: h.kd and x.kl (spec_maestro.KEYPLACE)
+    if sh.KEYPLACE:
+        sh.SD["h.kd"], m2.PRIOR_SD["x.kl"] = sh.SD_KD, sh.SD_KL
+        P.LR.setdefault("x.kl", 0.05)                                                      # as x.key and h.rk (mine)
+        P.LR["h.kd"] = 0.0                                                                  # the designer, 2026-12-19: h.kd takes no step; only the levelling moves it (its prior lives in level_solve)
+    globals()["KEYLEVEL"] = int(o.get("keylevel", 0))                                         # brief_even.txt D2: the keys levelled every N steps of a leg and at a run's end (0: never; needs keyplace=1)
+    assert not KEYLEVEL or sh.KEYPLACE, "keylevel= needs keyplace=1"
+    sh.NOISE_NB = float(o.get("noise_nb", 0.0))                                               # brief_even.txt D4: the noise network's outputs held at their neighbours' line by this sd (dB; 0: off)
+    if log and (sh.KEYPLACE or KEYLEVEL or sh.NOISE_NB):
+        log(f"   the keys' evenness (brief_even.txt): the place's level by key {sh.KEYPLACE} (h.kd sd {sh.SD_KD} dB, x.kl sd {sh.SD_KL} dB), levelled every {KEYLEVEL or 'no'} steps, the noise's neighbour prior sd {sh.NOISE_NB or 'off'}")
     if log:
         log(f"   the room's fades {sh.ROOM_FADES or 'one, as mm2'} (s of T60), the late strike noise held {LATE_HOLD or 'no'} (a cell for 10 dB up); the recording {'the mean of the two channels powers' if TWO else '(L + R) / 2'}")
     if log:
@@ -787,6 +797,8 @@ class Run:
                         m.t[k].copy_(torch.minimum(torch.maximum(m.t[k], m.at0[k] - 2 * SD_T[k]), m.at0[k] + 2 * SD_T[k]))
             tr.append(tot / max(W, 1e-9))
             self.step += 1
+            if KEYLEVEL and self.step % KEYLEVEL == 0:                                     # brief_even.txt D2: the keys levelled along what the data cannot see
+                level(self.S, m, log)
             if self.step % every == 0 or self.step == end or (until and time.time() > until):
                 v = self.read(tr)
                 log(f"         {(time.perf_counter() - t) / len(tr):.1f} s a step with the read")
@@ -1742,8 +1754,204 @@ def cmd_more(o, log):
         if why in ("stall", "clock"):
             break
     y = torch.load(f"{OUT}{RUN}/best.pt", weights_only=False)
+    if KEYLEVEL:                                                                           # brief_even.txt D2, at the end: best.pt levelled, as best_level.pt
+        R.load(y)
+        level(R.S, R.m, log)
+        R.save("best_level")
     log(f"== ended ({J.F.now()}): step {R.step}, the best read {min(R.reads):.5f} (best.pt, step {y['step']}) ==")
     open(f"{OUT}{RUN}/done.txt", "w").write("ended\n")
+
+
+# ---------------------------------------------------------------- the keys' evenness (brief_even.txt D2, D3; switches keyplace=1, keylevel=N)
+
+KEYLEVEL = 0
+F64 = torch.float64
+EVEN_VELS = (40, 70, 100)                                                                 # MIDI velocities and the three windows after the hammer, as scratch/keys_even/level_solve.py
+EVEN_WIN = ((0.0, 0.1, False), (0.0, 1.0, True), (1.0, 1.9, False))                        # (from, to s, A-weighted)
+EVEN_HOLD, EVEN_GAP = 2.0, 1.0                                                             # each key held 2 s, the next 1 s after its key-up, ten keys a window: as render.py strikes them
+EVEN_S = np.array([[1.207, 1.111, 1.046], [1.339, 1.190, 1.105], [2.701, 2.388, 2.222]])   # [window, velocity] dB: Pianoteq's Steinway's rms distance to its neighbours' line (run: scratch/even/ref.out)
+
+
+def a_weight(f):
+    """A-weighting as a power factor, 0 dB at 1 kHz (scratch/keys_even/measure.py's)."""
+    f2 = np.maximum(np.asarray(f, float), 1.0) ** 2
+    ra = (12194.0 ** 2 * f2 ** 2) / ((f2 + 20.6 ** 2) * np.sqrt((f2 + 107.7 ** 2) * (f2 + 737.9 ** 2)) * (f2 + 12194.0 ** 2))
+    return ra ** 2 / (10 ** (-2.0 / 10))
+
+
+def made_song(S, notes, name):
+    """The song of MIDI notes [n, 4] (key, on, off s, MIDI velocity), the pedals up, in a window of M.DUR s from 0, nothing recorded (its head made as stereo_play.midi_windows makes one)."""
+    import tempfile
+    d = tempfile.mkdtemp(prefix="keylevel_")
+    os.makedirs(d + "/midi")
+    pid_ = f"SCENE--AUDIO_18_{name}--1"                                                   # file 18's gain, colour and pitch (set to nothing by key_levels but the pitch)
+    z = dict(notes=np.asarray(notes, float))
+    for q in ("sustain", "sostenuto", "soft"):
+        z[q + "_t"], z[q + "_v"] = np.zeros(1), np.zeros(1)
+    np.savez(d + f"/midi/{pid_}.npz", **z)
+    was = M.M1
+    M.M1 = d + "/"
+    P.HEADS.clear()
+    try:
+        h = S.heads[(pid_, 0.0, S.pedal)] = P._head(S.st, pid_, 0.0, M.DUR * SR, J.BACK)
+    finally:
+        M.M1 = was
+    S.off[(pid_, 0.0)] = np.zeros(len(h[0]))
+    return S.song((pid_, 0.0, 0.0, float(M.DUR)), rec=False)
+
+
+def _struck_power(s, m, p, tau):
+    """([rows, len(tau)] each struck row's expected power tau s after its hammer, [rows] its A-weighting): Hall.struck's (members by weight, the modes' beats, under the curve) without the room's send."""
+    R, w = s.ring, s.win
+    kdb = p["kdb"][R.first, :w.Ut.shape[1]].double()
+    h = torch.tensor([0.0, 0.25, 0.5, 0.75], dtype=F64, device=R.dev)
+    fine = lambda a: torch.cat([(a[:, :-1, None] + (a[:, 1:] - a[:, :-1])[:, :, None] * h).reshape(len(a), -1), a[:, -1:]], 1)
+    rs = w.r_s
+    U, kdb = fine(w.Ut[rs]), fine(kdb)
+    r0 = R.r0 * torch.exp(m.pp["dec"])[R.r_p][:, None]
+    e0 = R.e0 * torch.exp(2 * m.pp["shp"][R.r_p][:, None] * w.tilt[w.r_part])
+    L = m2.log_modes(e0, r0, U) + kdb * (sh.LN10 / 10)
+    last = 4 * (w.nUt[rs] - 1)[:, None]
+    rm = torch.where(e0 > 0, r0, torch.full_like(r0, 1e9)).min(1).values[:, None]
+    C = s.hall.coh()
+    t = tau[None].expand(len(L), -1).contiguous()
+    j = torch.minimum(torch.clamp(torch.searchsorted(U.contiguous(), t, right=True) - 1, min=0), last)
+    j1 = torch.minimum(j + 1, last)
+    a, b = torch.gather(U, 1, j), torch.gather(U, 1, j1)
+    u = torch.where(b > a, (t - a) / torch.where(b > a, b - a, torch.ones_like(a)), torch.zeros_like(a))
+    v = torch.gather(L, 1, j) * (1 - u) + torch.gather(L, 1, j1) * u - 2 * rm * torch.clamp(t - a, min=0) * (j == last)
+    bi = torch.where(t < 4.0, t / 0.010, 400 + (t - 4.0) / 0.040).long().clamp(max=C.shape[1] - 1)
+    return torch.exp(v + torch.gather(C[w.r_curve], 1, bi)), torch.as_tensor(a_weight(R.f[R.r_p.cpu().numpy()]), dtype=F64, device=R.dev)
+
+
+def _body_power(s, tau):
+    """([strikes, len(tau)], the same A-weighted): each strike's body pulse's mean power tau s after its hammer (the evaluator's events: spectrum by its modes, the rise, the strike's gain curve)."""
+    w, e = s.win, s.win.ev_src
+    dev = tau.device
+    a = torch.polar(10 ** (e["db"][:w.S] / 20), e["ph"][:w.S])                              # [strikes, M]
+    tb = tau[None] + torch.as_tensor(w.ham_s - (e["t"][:w.S] - w.on), dtype=F64, device=dev)[:, None]     # the body's own time: hammer + tau less its event's time
+    out, outA = [], []
+    wa = torch.as_tensor(np.sqrt(a_weight(np.abs(e["f"].cpu().numpy()))), dtype=F64, device=dev)
+    for i in range(w.S):
+        t = tb[i].clamp(min=0)
+        E = torch.exp(torch.complex(-e["rate"][:, None] * t[None], ev.TWO_PI * e["f"][:, None] * t[None]))         # [M, nt]
+        g = (1 - torch.exp(-t / e["tau"][i])) ** max(sg.FORM["rise"], 0)
+        if e["bc"] is not None:
+            kt = torch.as_tensor(sg.BODY_KT, dtype=F64, device=dev)
+            jj = torch.clamp(torch.searchsorted(kt, t, right=True) - 1, 0, len(kt) - 2)
+            uu = torch.clamp((t - kt[jj]) / (kt[jj + 1] - kt[jj]), 0, 1)
+            g = g * 10 ** ((e["bc"][i, jj] * (1 - uu) + e["bc"][i, jj + 1] * uu) / 20)
+        on = (tb[i] >= 0).double()
+        out.append((a[i] @ E).abs() ** 2 / 2 * g ** 2 * on)
+        outA.append(((a[i] * wa) @ E).abs() ** 2 / 2 * g ** 2 * on)
+    return torch.stack(out), torch.stack(outA)
+
+
+def key_levels(S, m, vels=EVEN_VELS, log=None, only=None, colour=True, noise=True, wins=None, noise_only=False):
+    """[window, velocity, key] dB, brief_even.txt D3 as corrected (the designer, 2026-12-19, after C1: the audio judges, and it passes with them): every key alone as the player plays it, with
+    the colour the player plays (file 18's h.gain and h.col) and the strike's noise; colour=False, noise=False: D3 as first written (its velocity map; no h.gain, h.col, h.kd, floor, room or ring; the undamped keys' ring of other
+    strings left out), the expected power of its partials and its body in each of EVEN_WIN after the hammer, no gradient. With colour=False it depends on no h number but h.vel (the map) and h.cents (the pitch); with it, also on h.gain and h.col.
+    Not D3 (checks): colour, file 18's gain and colour on (as the engine plays them today); noise, the strike's noise's expected power added (its variances times each band's share of white noise);
+    noise_only: that noise alone; wins: other windows than EVEN_WIN, [(from, to s, A-weighted)]."""
+    wins = EVEN_WIN if wins is None else wins
+    noise = noise or noise_only
+    dev, keys = S.dev, sorted(S.st)
+    out = np.zeros((len(wins), len(vels), len(keys)))
+    tau = torch.arange(0.0, max(b for _, b, _ in wins), 0.0005, dtype=F64, device=dev)
+    was = {q: m.h[q].detach().clone() for q in (("kd",) if colour else ("gain", "col", "kd")) if q in m.h}
+    if noise:
+        n_ = 1 << 15
+        G2 = sg.band_gains(np.fft.rfftfreq(n_, 1 / SR)) ** 2
+        sh_n = torch.as_tensor(G2.mean(1), dtype=F64, device=dev)
+        sh_nA = torch.as_tensor((G2 * a_weight(np.fft.rfftfreq(n_, 1 / SR))[None]).mean(1), dtype=F64, device=dev)
+    vel_was = S.vel
+    t0 = time.perf_counter()
+    try:
+        with torch.no_grad():
+            for q in was:
+                m.h[q].zero_()
+            S.vel = m.mapped(np.arange(1, 128)).cpu().numpy()
+            for j, v in enumerate(vels):
+                for g0 in range(0, len(keys), 10):
+                    ks = keys[g0:g0 + 10]
+                    if only is not None and not set(ks) & set(only):                       # (a check's few keys: only their groups; the rest stay 0)
+                        continue
+                    s = made_song(S, [(k, 0.5 + (EVEN_HOLD + EVEN_GAP) * i, 0.5 + (EVEN_HOLD + EVEN_GAP) * i + EVEN_HOLD, v) for i, k in enumerate(ks)], f"keylevel_{v}_{g0}").to(dev).place(m)
+                    p, _, nz, _ = s.rows(m)
+                    w = s.win
+                    Pr, A = _struck_power(s, m, p, tau)
+                    Ps = torch.zeros(w.S, len(tau), dtype=F64, device=dev).index_add_(0, w.r_s, Pr)
+                    PsA = torch.zeros(w.S, len(tau), dtype=F64, device=dev).index_add_(0, w.r_s, Pr * A[:, None])
+                    B, BA = _body_power(s, tau)
+                    if noise_only:
+                        Ps, PsA, B, BA = Ps * 0, PsA * 0, B * 0, BA * 0
+                    if noise:                                                              # the strikes' noise events (the first list): its variance at tau after the hammer
+                        te, var, kn = nz[0]
+                        k = torch.as_tensor(kn, dtype=F64, device=dev)
+                        full = torch.nn.functional.pad(var.double(), (1, 1))                # [S, NB, knots]
+                        sn = tau[None] - torch.as_tensor(np.asarray(te) - (w.on + w.ham_s), dtype=F64, device=dev)[:, None]
+                        jj = torch.clamp(torch.searchsorted(k, sn.contiguous(), right=True) - 1, 0, len(k) - 2)
+                        uu = ((sn - k[jj]) / (k[jj + 1] - k[jj])).clamp(0, 1)
+                        inside = ((sn >= k[0]) & (sn <= k[-1])).double()
+                        V = (torch.gather(full, 2, jj[:, None].expand(-1, full.shape[1], -1)) * (1 - uu[:, None]) + torch.gather(full, 2, (jj + 1)[:, None].expand(-1, full.shape[1], -1)) * uu[:, None]) * inside[:, None]
+                        B, BA = B + torch.einsum("sbt,b->st", V, sh_n), BA + torch.einsum("sbt,b->st", V, sh_nA)
+                    for n, (a, b, aw) in enumerate(wins):
+                        k_ = (tau >= a) & (tau < b)
+                        x = ((PsA + BA) if aw else (Ps + B))[:, k_].mean(1).cpu().numpy()
+                        for i in range(w.S):
+                            out[n, j, keys.index(int(w.key[i]))] = 10 * np.log10(max(x[i], 1e-300))
+                    let_go(m)
+                    s.to("cpu")
+                    for q in [q for q in S.heads if q[0].startswith("SCENE--AUDIO_18_keylevel")]:
+                        del S.heads[q]
+    finally:
+        with torch.no_grad():
+            for q, v in was.items():
+                m.h[q].copy_(v)
+        S.vel = vel_was
+    if log:
+        log(f"   the keys alone: {len(vels)} velocities x {len(keys)} keys in {time.perf_counter() - t0:.0f} s")
+    return out
+
+
+def level_solve(L, s=None, kl=None, kd=None, kl0=None, kd0=None, sd_kl=None, sd_kd=None, knee=2.0):
+    """[keys] dB, brief_even.txt D2: the shift c minimising (1 / n_terms) sum rho(d / s) + the priors' cost of the move, d = (L + c) less the line through each key's six nearest (line_w), rho quadratic to
+    `knee` and linear beyond, s [window, velocity] the scales (EVEN_S); the move x.kl + c, h.kd - c, each under its prior about kl0, kd0 (sd None: none). The arithmetic of level_solve.py."""
+    from scipy.optimize import minimize
+    s = EVEN_S if s is None else np.asarray(s, float)
+    n = L.shape[-1]
+    A = np.eye(n) - sh.line_w(n)
+    NT = L.shape[0] * L.shape[1]
+    z = np.zeros(n)
+    kl, kd, kl0, kd0 = (z if q is None else np.asarray(q, float) for q in (kl, kd, kl0, kd0))
+
+    def f(c):
+        r = (L + c) @ A.T / s[:, :, None]
+        a = np.abs(r)
+        val = np.where(a <= knee, r ** 2 / 2, knee * a - knee ** 2 / 2).sum() / NT
+        g = (np.clip(r, -knee, knee) / s[:, :, None]).reshape(-1, n).sum(0) @ A / NT
+        if sd_kl:
+            val, g = val + (((kl + c - kl0) / sd_kl) ** 2).sum() / 2, g + (kl + c - kl0) / sd_kl ** 2
+        if sd_kd:
+            val, g = val + (((kd - c - kd0) / sd_kd) ** 2).sum() / 2, g - (kd - c - kd0) / sd_kd ** 2
+        return val, g
+    r = minimize(f, z, jac=True, method="L-BFGS-B", options=dict(maxiter=1000))
+    return r.x, f(z)[0], r.fun
+
+
+def level(S, m, log=None, s=None):
+    """brief_even.txt D2 at the present numbers: the keys alone (key_levels), the solve, then x.kl + c and h.kd - c (the recording hears the same). (c [keys] dB, L [window, velocity, key] before.)"""
+    t = time.perf_counter()
+    L = key_levels(S, m, log=log)
+    T = lambda q: q.detach().cpu().numpy()
+    c, f0, f1 = level_solve(L, s, kl=T(m.x["kl"]), kd=T(m.h["kd"]), kl0=T(m.at0["x.kl"]) if "x.kl" in getattr(m, "at0", {}) else None, kd0=T(m.h0["kd"]),
+                            sd_kl=None if math.isinf(m2.PRIOR_SD.get("x.kl", math.inf)) else m2.PRIOR_SD["x.kl"], sd_kd=sh.SD["h.kd"])
+    with torch.no_grad():
+        m.x["kl"] += torch.as_tensor(c, dtype=F64, device=m.dev)
+        m.h["kd"] -= torch.as_tensor(c, dtype=F64, device=m.dev)
+    if log:
+        log(f"   the keys levelled: the solve's cost {f0:.3f} -> {f1:.3f}; the shift sd {c.std():.2f} dB ({c.min():+.1f} .. {c.max():+.1f}); {time.perf_counter() - t:.0f} s")
+    return c, L
 
 
 # ---------------------------------------------------------------- afterwards: the judge and the listening set

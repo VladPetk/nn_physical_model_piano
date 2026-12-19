@@ -17,18 +17,29 @@ import torch
 sys.path[:0] = ["scripts", ".", "vst"]
 from bundle_io import write_bundle  # noqa: E402
 
+# Another run's checkpoint: ckpt=RUN/FILE (default mm4/best), loaded with that run's own switches (its runner's; RUN_SWITCHES), e.g. ckpt=mm1/stage1 (the piano before any
+# MAESTRO training: the Steinway's keys as generated, only gain, colour and room set), mm1/best, mm2/best, mm3/best.
+_ARGS = dict(a.split("=", 1) for a in sys.argv[1:] if "=" in a) if __name__ == "__main__" else {}
+CKPT = _ARGS.get("ckpt", "mm4/best")
+# brief_even.txt (2026-12-19): ckpt= may also be a file (ending .pt, e.g. scratch/even/mm4_level.pt) with run=RUN naming its switches (default mm4). A save with the keys' levels (x.kl, h.kd:
+# spec_maestro.KEYPLACE) is loaded with keyplace=1 and played with the piano's x.kl in its tables and never the place's h.kd (D5). rk_line=1: the room's send by key (h.rk) by its straight line
+# through each key's six nearest keys (spec_maestro.line_w), its rough part left to the place (D5).
+RK_LINE = _ARGS.get("rk_line", "0") == "1"
 if "S" not in globals():
     torch.cuda.set_per_process_memory_fraction = lambda *a, **k: None
     import spec_maestro as SM
     import stereo_play as SPS
     from pianonn import stereo_play as SP, spec_gen as sg, spec_music2 as m2, spec_maestro as sh
-    SM.RUN = "mm4"
-    SM.switches(dict(SPS.SWITCHES, two="1"), print)
+    _MM2 = {q: v for q, v in SPS.SWITCHES.items() if q != "room_fades"}          # scratch/faults/mm2.sh
+    RUN_SWITCHES = {"mm1": {}, "mm2": _MM2, "mm3": dict(SPS.SWITCHES), "mm4": dict(SPS.SWITCHES, two="1")}   # mm3, mm4: as stereo_play.load and this exporter always had them
+    _FILE = CKPT if CKPT.endswith(".pt") else f"{SM.OUT}{CKPT}.pt"
+    SM.RUN = _ARGS.get("run", "mm4") if CKPT.endswith(".pt") else CKPT.split("/")[0]
+    z = torch.load(_FILE, weights_only=False, map_location="cpu")
+    SM.switches(dict(RUN_SWITCHES[SM.RUN], **({"keyplace": "1"} if "x.kl" in z["t"] else {})), print)
     m2.RING_CENTS = 60.0
     S = SM.Session(torch.device("cpu"))
     m = S.numbers()
     m.tunable = np.zeros(len(m.keys), bool)
-    z = torch.load(f"{SM.OUT}mm4/best.pt", weights_only=False, map_location="cpu")
     SM.set_state(S, m, z)
     S.off = dict(z["off"])
 from pianonn import spec_model as smod  # noqa: E402
@@ -170,6 +181,14 @@ def export(out="vst2/bundle/mm4.bin", log=print):
                     a_, b_, c_ = (10 / math.log(10) * np.asarray(z_, float) for z_ in sn)
                     SLEV[j, p0[i]:p0[i + 1]], SLATE[j, p0[i]:p0[i + 1]] = a_[ks.src], b_[ks.src]
                     PK["sband"][i, j] = c_
+    if "kl" in m.x:                                                                       # brief_even.txt D5: the piano's level of each key (x.kl, dB) on everything from its strikes; h.kd never played
+        KL = T(m.x["kl"])
+        CDB += KL[np.repeat(np.arange(88), ncl)][None, :, None]
+        for n_ in ("bdb_s", "bdb_u"):
+            PK[n_] += KL[:, None, None]
+        for n_ in ("ns", "nu"):
+            PK[n_] *= 10 ** (KL / 10)[:, None, None, None]
+        log(f"   the piano's level by key x.kl on its tables: sd {KL.std():.2f} dB ({KL.min():+.1f} .. {KL.max():+.1f}); h.kd (sd {float(m.h['kd'].std()):.2f} dB) left out")
     A["curve_db"], A["curve_rad"] = f32(CDB), f32(CRAD)
     A["soft_lev"], A["soft_late"] = f32(SLEV), f32(SLATE)
     for n_, v_ in PK.items():
@@ -237,6 +256,9 @@ def export(out="vst2/bundle/mm4.bin", log=print):
     H = room.tails(np.random.default_rng([2026, 12, 18]), np.random.default_rng([2026, 12, 19]), mics.spacing, ch=2)
     A["room_tail"] = f32(H)
     A["room_send"] = f32(T(room.send(m)))
+    if RK_LINE:                                                                           # brief_even.txt D5: the room's send by key by its line through the neighbours (power)
+        A["room_send"] = f32(np.exp(sh.line_w(88) @ T(m.h["rk"]) * (math.log(10) / 10)))
+        log(f"   the room's send by key by its line: the rough part left out, sd {float(np.std(T(m.h['rk']) - sh.line_w(88) @ T(m.h['rk']))):.2f} dB")
     A["room_rates"], A["room_levels"] = f32(room.rates), f32(room.levels)
     A["room_t60"] = f32(room.t60())
     # ---------------- the noise bands as causal filters (a decision for tonight: Butterworth band-passes of order 3 between the band's edges, the top band a high-pass, each scaled so that its power
@@ -301,11 +323,12 @@ def export_ring(A, T):
             m.nums.begin(pairs)
             Q = [m.nums.at(*q) for q in pairs]
             D[i] = T(R.knocks(m.nums, Q))
+        if "kl" in m.x:                                                                   # brief_even.txt D5: the knock is the key's sound, at its level x.kl
+            D *= 10 ** (T(m.x["kl"]) / 10)[:, None, None]
         A["ring_knock"] = f32(D)
         A["ring_kn_f"] = f32(m2.KN_F)
     print(f"   ring: {len(R.pa)} pairs, knock [{D.shape}]")
 
 
 if __name__ == "__main__" and not globals().get("_SERVER"):
-    o = dict(a.split("=", 1) for a in sys.argv[1:] if "=" in a)
-    BUNDLE = export(o.get("out", "vst2/bundle/mm4.bin"))
+    BUNDLE = export(_ARGS.get("out", "vst2/bundle/mm4.bin"))

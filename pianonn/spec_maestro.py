@@ -34,6 +34,11 @@ SD = {"h.bank": 6.0, "h.bank2": 2.0, "h.gain": 30.0, "h.col": 8.0, "h.col2": 3.0
                                                                                           # (h.bank, h.bank2: the designer's, brief_room.txt 1)
 ROOM_FADES = None                # (2026-12-17, brief_room.txt; the owner approved it) T60s (s), e.g. (0.25, 0.5, 1, 2, 4): the room a bank of fixed fades, each with its own level at ROOM_F (h.bank
                                  # [fades, ROOM_F], dB over the direct sound) in place of the one fade's level and decay (h.lev, h.dec). None: one fade, as mm1 and mm2
+KEYPLACE = False                 # (2026-12-19, brief_even.txt D1; scripts/spec_maestro.py switches(): keyplace=1) a key's level at the recording's place, h.kd [keys] dB (sd SD["h.kd"]), beside the piano's own level
+                                 # of the key, x.kl [keys] dB (sd m2.PRIOR_SD["x.kl"]): their sum scales everything that comes from a strike of the key (its partials, body, noises, key-up, the knock it feeds
+                                 # the ring with, and so what it rings and sends to the room), so that x.kl down by c and h.kd up by c leave every cell the same. False: neither, as mm4
+SD_KD, SD_KL = 2.0, float("inf")  # dB: the brief's for h.kd (as h.rk); x.kl none (a decision: a prior at 0 would hold the piano at its tables' uneven levels against the levelling; the split
+                                 # of what the data sees is then the levelling's and h.kd's prior's; as scratch/keys_even/level_solve.py, which charges the move to the place alone)
 
 
 def room_fades(m, f):
@@ -139,7 +144,7 @@ class Window(m2.Window):
     """spec_music2.Window with each strike's MIDI velocity vel0 (vel: the mapped one its notes are made at), the soft pedal's value q0 (0..1) and its file's number."""
 
     file, vel0, q0, floor = 0, None, None, None
-    tint = col = None
+    tint = col = kd_u = None
 
 
 class Ring(m2.Ring):
@@ -197,6 +202,8 @@ class Ring(m2.Ring):
             if len(ok):
                 o = torch.as_tensor(ok, device=self.dev)
                 Dp = D[o][:, self.fj] * (1 - self.fu) + D[o][:, self.fj + 1] * self.fu
+                if getattr(self.w, "kd_u", None) is not None:                               # KEYPLACE: the knock is the struck key's sound: its level (x.kl + h.kd) on it
+                    Dp = Dp * torch.exp(self.w.kd_u[torch.as_tensor(self.w.ki[ok], device=self.dev)] * (LN10 / 10))[:, None]
                 sk = torch.as_tensor(self.sk[ok], device=self.dev)
                 own = sk[:, None] != self.kof_t[None]
                 at = torch.as_tensor(np.ceil(t[ok]).astype(int), device=self.dev)
@@ -439,11 +446,15 @@ class Numbers(m2.Numbers):
         if ROOM_FADES:                                                                     # the bank in place of the one fade (each fade at lev less its share)
             del self.h["lev"], self.h["dec"]
             self.h["bank"] = z(len(ROOM_FADES), len(ROOM_F)) + lev - 10 * math.log10(len(ROOM_FADES))
+        if KEYPLACE:
+            self.h["kd"] = z(len(keys_all))
         super().__init__(nums, keys_all, ring, dev, another=True)
 
     def leaves(self):
         if self.soft_late and "late" not in self.sf:
             self.sf["late"] = torch.zeros_like(self.sf["part"])
+        if KEYPLACE and "kl" not in self.x:                                                # the piano's own level of a key (KEYPLACE)
+            self.x["kl"] = torch.zeros(len(self.keys), dtype=F64, device=self.dev)
         super().leaves()
         for q in self.h:
             self.h[q] = self.h[q].detach().clone().requires_grad_(True)
@@ -492,9 +503,13 @@ class Numbers(m2.Numbers):
             out = out + self.ring_hold(RING_HOLD)
         if LATE_SD:
             out = out + self.late_prior()
-        for q, v in self.sf0.items():                                                      # held at what the single notes and the earlier music gave, not at nothing
+        if NOISE_NB:
+            out = out + self.noise_prior(NOISE_NB)
+        for q, v in self.sf0.items():                                                    # held at what the single notes and the earlier music gave, not at nothing
             out = out + ((((self.t[q] - v) / S[q]) ** 2).sum() - ((self.t[q] / S[q]) ** 2).sum()) / 2
         for q, v in self.h.items():
+            if q == "kd":                                                                  # KEYPLACE: h.kd's prior is the levelling's alone (scripts/spec_maestro.py level_solve); it takes no step
+                continue
             out = out + (((v - self.h0[q]) / S[f"h.{q}"]) ** 2).sum() / 2
             if f"h.{q}2" in S:
                 out = out + ((torch.diff(v - self.h0[q], 2) / S[f"h.{q}2"]) ** 2).sum() / 2
@@ -507,6 +522,13 @@ class Numbers(m2.Numbers):
             return 0.0
         d = 10.0 * (noise_out(self.nums, self.keys, late=True) - self.at0["late.ns"])
         return (d ** 2).sum() / LATE_SD ** 2 / 2
+
+    def noise_prior(self, sn):
+        """NOISE_NB (brief_even.txt D4): every key's noise outputs (noise_out, dB, by velocity, band and knot) less the straight line through its up to six nearest keys' (line_w), by sd sn dB."""
+        X = 10.0 * noise_out(self.nums, self.keys)                                         # [keys, FV, ..] dB
+        W = torch.as_tensor(line_w(len(self.keys)), dtype=X.dtype, device=X.device)
+        d = X - torch.einsum("ij,j...->i...", W, X)
+        return (d ** 2).sum() / sn ** 2 / 2
 
     def ring_hold(self, f):
         """The ring's numbers held at their start by f x their sds (m2.RING_SD; RING_SD_MORE for those it gave none), m2's own prior on them taken out."""
@@ -574,6 +596,22 @@ class Numbers(m2.Numbers):
 
 LATE_SD = 0.0                    # dB (2026-12-17, brief_room.txt 3, the designer): > 0, the strike noise's late knots held at their start (Numbers.late_prior); 0: off, as mm2
 LATE_FROM = 0.064                # s: the knots held
+NOISE_NB = 0.0                   # dB (2026-12-19, brief_even.txt D4): > 0, every key's noise outputs held at the line through its neighbours' (Numbers.noise_prior); 0: off, as mm4
+
+
+def line_w(n, h=3):
+    """[n, n]: (line_w @ y)[i] the straight line through the up to 2h nearest of n keys (i itself left out; at the ends the 2h + 1 keys at that end without i), least squares, read at i
+    (scratch/keys_even/level_solve.py line_dev's: y less this)."""
+    W = np.zeros((n, n))
+    for i in range(n):
+        j = np.array([q for q in range(i - h, i + h + 1) if q != i and 0 <= q < n])
+        if i < h:
+            j = np.arange(0, 2 * h + 1)[np.arange(0, 2 * h + 1) != i]
+        if i > n - h - 1:
+            j = np.arange(n - 2 * h - 1, n)[np.arange(n - 2 * h - 1, n) != i]
+        A = np.stack([np.ones(len(j)), j - i], 1)
+        W[i, j] = np.linalg.pinv(A)[0]                                                     # the line's value at i: the intercept
+    return W
 
 
 def noise_out(nums, keys, late=False):
@@ -753,7 +791,7 @@ class Song(m2.Song):
             if self.ctx is not None:                                                       # they hold a busy window's checkpointed workings, which hold them: 2-3 GB a window stayed on the card
                 self.ctx.u = self.ctx.v = None
             self.ctx = self.hall._c = self.hall.now = self.hall.hold = self.ring.damp = self.ring.ctx0 = self.ring.n0 = self.ring.H = self.win.col = self.win.tint = None
-            for o, names in ((self.win, ("ev_src", "ev_w", "ev_parent")), (self, ("sl", "sl_of", "sl_b", "sl_n", "fl", "ln"))):
+            for o, names in ((self.win, ("ev_src", "ev_w", "ev_parent", "kd_u")), (self, ("sl", "sl_of", "sl_b", "sl_n", "fl", "ln"))):
                 for q in names:
                     o.__dict__.pop(q, None)
             self.win.q_t = self.win.q_t.detach()
@@ -860,6 +898,11 @@ class Song(m2.Song):
         w.tint = dict(part=col(R.f0), body=col(np.abs(m.nums.body()[0].detach().cpu().numpy())), band=col(np.sqrt(sg.NOISE_EDGES[:-1] * sg.NOISE_EDGES[1:])))
         w.col = w.tint["part"][R.r_p]
         z = (w.col + (self.sl * d[self.sl_of])[w.r_curve])[w.row]
+        w.kd_u = None
+        if "kd" in m.h:                                                                    # KEYPLACE: every strike of a key at x.kl + h.kd (dB), outside w.col so that the ring's raw feed keeps it
+            at = {k: i for i, k in enumerate(m.keys)}
+            w.kd_u = (m.x["kl"] + m.h["kd"])[torch.as_tensor([at[k] for k in w.keys], device=m.dev)]
+            z = z + w.kd_u[w.r_k][w.row]
         p = dict(p, kdb=p["kdb"] + z.repeat(len(p["kdb"]) // len(z))[:, None].to(p["kdb"].dtype))
         p, noise = w.events(m.nums, Q, x, m.ped, sf, p)
         return p, Q, noise, x

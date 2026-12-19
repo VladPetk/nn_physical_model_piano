@@ -212,10 +212,15 @@ void PianoProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
   const float room = params.getRawParameterValue("room")->load();
   if (vol != vol_applied_) { E.set_gain_db(vol); vol_applied_ = vol; }
   if (room != room_applied_) { E.set_room_db(room); room_applied_ = room; }
+  const int64_t clock_was = E.now();
   const int rform = int(params.getRawParameterValue("room_form")->load() + 0.5f);
   if (rform != room_form_applied_) { if (has_even_) E.use_paths(rform == 1); room_form_applied_ = rform; }
   const int cores = int(params.getRawParameterValue("cores")->load() + 0.5f) + 1;
   if (cores != cores_applied_) { E.set_cores(cores); cores_applied_ = cores; }
+  if (const int64_t d = E.now() - clock_was) {   // the room's form and the cores reset the engine, its clock too: the host's clock
+    ebase_ += d;                                  // keeps its place on the new one, and so do the events still queued (else every
+    for (int i = qh_; i != qt_; i = (i + 1) % QN) q_[i].e += d;   // note sounds late by the time the engine had run)
+  }
   const float pthr = params.getRawParameterValue("prune_thr")->load(), pfl = params.getRawParameterValue("prune_floor")->load();
   if (pthr != prune_thr_applied_ || pfl != prune_floor_applied_) { E.set_prune(pthr, pfl); prune_thr_applied_ = pthr; prune_floor_applied_ = pfl; }
 

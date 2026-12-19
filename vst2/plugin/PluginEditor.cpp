@@ -1,7 +1,7 @@
 #include "PluginEditor.h"
 
 namespace {
-const char* kIds[] = {"volume", "room", "room_form", "prune_thr", "prune_floor"};
+const char* kIds[] = {"volume", "room", "room_form", "prune_thr", "prune_floor", "cores"};
 constexpr int kW = 1000, kKnob = 110, kRowH = 130;
 }  // namespace
 
