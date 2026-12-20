@@ -51,6 +51,16 @@ computers have multiple cores. So we can spread the work smartly"); the lag stay
   fault mended: changing Cores or the room's form reset the engine's clock under the plugin's anchor, so every
   note after it sounded late by the time the plugin had run (the owner's "huge lag"; run, an offline plugin test,
   the control moved at 1.0 s: a note 1.0-1.7 s late before, on time after).
+  The plugin's face rebuilt (2026-12-20, after the owner: the knobs "impossible to adjust", one or two cores "a
+  settings option"; a builder's runs, the diff, logs and pictures read by the designer; the owner: "very good";
+  build `vst2/build_ui`, `mm4` only, the engine untouched): three large knobs, Volume, Room (its lowest place is
+  Off) and Touch (a velocity curve, `v' = 127 (v/127)^(2^touch)`, touch -1..1); behind a gear the second core (kept
+  per machine, not in the project; on from 4 logical cores, one value for every open instance), a CPU saver
+  (pruning at 50 dB, off by default), the room's form (Pair | Even, still to be chosen by ear) and the window's
+  size. The parameters `cores`, `prune_thr`, `prune_floor` are gone; old saved states load. Run: `ui_snap` (a
+  headless check of the controls and the saved state, `vst2/plugin/ui_snap.cpp`) 59 of 59; the offline plugin test:
+  latency 194 samples at 48 kHz (4.04 ms, unchanged), a note after either switch on time. Not checked: the device
+  dialog, any DAW. Changing the second core or the room's form still stops sounding notes (the engine resets).
   The keys' evenness (2026-12-19, after the owner played the plugin: "the keys don't really sound even. Some are
   louder than others ... also some are noisier than others"; `runs/spec_music2/mm4_level`, its row in
   `runs/README.md`; nothing trained). Run: every key alone through the engine at MIDI 40/70/100 (264 notes), the
@@ -62,11 +72,11 @@ computers have multiple cores. So we can spread the work smartly"); the lag stay
   evened too, one factor a key (`mm4_level_decay.pt`: 1-1.9 s 4.10 -> 2.09 dB rms, the judge's cost +0.0012): the
   keys heard as noisy were mostly notes that died early (keys 90, 94: 7-14 dB under their neighbours late; key 94's
   came with the generated keys). Open: which of the three is the alpha is the owner's by ear (plugin copies
-  `Standalone`, `Standalone_level`, `Standalone_level_decay`; the two new ones checked through the offline
-  renderer only); the noise's evenness (evening it without data cost the judge +0.0046: left for a training, the
-  prior `noise_nb` built, not run); the levelling inside a training (`keylevel=N`, built, not run); the start's
-  own unevenness (2.75 dB rms, another pattern); what a flat shift cannot touch (a key's level differing between
-  strengths and windows, 1.78 dB against Pianoteq's 1.04).
+  `Standalone`, `Standalone_level`, `Standalone_level_decay` in `vst2/build_plugin`, the old face; the two new
+  ones checked through the offline renderer only); the noise's evenness (evening it without data cost the judge
+  +0.0046: left for a training, the prior `noise_nb` built, not run); the levelling inside a training
+  (`keylevel=N`, built, not run); the start's own unevenness (2.75 dB rms, another pattern); what a flat shift
+  cannot touch (a key's level differing between strengths and windows, 1.78 dB against Pianoteq's 1.04).
 
 ## 2. The direction (the owner, 2026-12-02; the rule on what is kept from Pianoteq corrected 2026-12-04)
 

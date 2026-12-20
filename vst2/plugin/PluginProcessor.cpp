@@ -14,6 +14,7 @@
 namespace {
 juce::File find_bundle() {
   // the VST3 bundle's Contents/Resources, next to the executable, the build's own copy
+  if (juce::SystemStats::getEnvironmentVariable("PIANOMM4_NO_BUNDLE", {}).isNotEmpty()) return {};   // a test hook: the bundle not found
   const juce::File self = juce::File::getSpecialLocation(juce::File::currentExecutableFile);
   const juce::File candidates[] = {
       self.getParentDirectory().getParentDirectory().getChildFile("Resources/mm4.bin"),
@@ -24,31 +25,105 @@ juce::File find_bundle() {
     if (f.existsAsFile()) return f;
   return {};
 }
+// a typed value: its number (a unicode minus read as '-'); false if it has none
+bool typed_number(const juce::String& text, float& v) {
+  const juce::String t = text.replace(juce::String::charToString(juce::juce_wchar(0x2212)), "-");
+  const int i = t.indexOfAnyOf("+-.0123456789");
+  if (i < 0 || !t.containsAnyOf("0123456789")) return false;
+  v = t.substring(i).getFloatValue();
+  return true;
+}
+
+juce::String db_text(float v) {
+  const float r = std::round(v * 10.0f) / 10.0f;
+  return (r > 0 ? "+" : "") + juce::String(r == 0 ? 0.0f : r, 1) + " dB";
+}
 }  // namespace
 
 juce::AudioProcessorValueTreeState::ParameterLayout PianoProcessor::layout() {
   using ID = juce::ParameterID;
   std::vector<std::unique_ptr<juce::RangedAudioParameter>> p;
-  auto attr = juce::AudioParameterFloatAttributes().withStringFromValueFunction(
-      [](float v, int) { return juce::String(v, 1) + " dB"; });
+  auto attr = juce::AudioParameterFloatAttributes()
+                  .withStringFromValueFunction([](float v, int) { return db_text(v); })
+                  .withValueFromStringFunction([](const juce::String& t) { float v = 0; typed_number(t, v); return v; });
   p.push_back(std::make_unique<juce::AudioParameterFloat>(ID("volume", 1), "Volume",
                                                           juce::NormalisableRange<float>(-40, 12, 0.1f), 0.0f, attr));
-  p.push_back(std::make_unique<juce::AudioParameterFloat>(ID("room", 1), "Room level",
-                                                          juce::NormalisableRange<float>(-40, 12, 0.1f), 0.0f, attr));
-  p.push_back(std::make_unique<juce::AudioParameterChoice>(ID("room_form", 1), "Room", juce::StringArray{"pair r1", "Even 1 tail"}, 0));
-  p.push_back(std::make_unique<juce::AudioParameterChoice>(ID("cores", 1), "Cores", juce::StringArray{"1", "2"}, 0));   // 2: a worker thread beside the audio thread
-  auto pattr = juce::AudioParameterFloatAttributes().withStringFromValueFunction(
-      [](float v, int) { return v <= 0 ? juce::String("off") : juce::String(v, 0) + " dB"; });
-  p.push_back(std::make_unique<juce::AudioParameterFloat>(ID("prune_thr", 1), "Prune: dB under its band (0 off)",
-                                                          juce::NormalisableRange<float>(0, 80, 1.0f), 0.0f, pattr));
-  p.push_back(std::make_unique<juce::AudioParameterFloat>(ID("prune_floor", 1), "Prune: floor",
-                                                          juce::NormalisableRange<float>(-140, -60, 1.0f), -100.0f, attr));
+  auto rattr = juce::AudioParameterFloatAttributes()   // the minimum: the room off
+                   .withStringFromValueFunction([](float v, int) { return v <= kRoomOffDb + 0.05f ? juce::String("Off") : db_text(v); })
+                   .withValueFromStringFunction([](const juce::String& t) {
+                     float v = kRoomOffDb;
+                     if (!t.trim().equalsIgnoreCase("off")) typed_number(t, v);
+                     return v;
+                   });
+  p.push_back(std::make_unique<juce::AudioParameterFloat>(ID("room", 1), "Room",
+                                                          juce::NormalisableRange<float>(-40, 12, 0.1f), 0.0f, rattr));
+  auto tattr = juce::AudioParameterFloatAttributes()   // shown as Light n % | Normal | Heavy n %; typed as those or a signed percent
+                   .withStringFromValueFunction([](float v, int) {
+                     const int pc = int(std::lround(v * 100.0f));
+                     return pc == 0 ? juce::String("Normal") : (pc < 0 ? "Light " : "Heavy ") + juce::String(std::abs(pc)) + " %";
+                   })
+                   .withValueFromStringFunction([](const juce::String& t) {
+                     const juce::String l = t.toLowerCase();
+                     if (l.contains("normal")) return 0.0f;
+                     float v = 0;
+                     typed_number(t, v);
+                     if (l.contains("light")) v = -std::abs(v);
+                     else if (l.contains("heavy")) v = std::abs(v);
+                     return v / 100.0f;
+                   });
+  p.push_back(std::make_unique<juce::AudioParameterFloat>(ID("touch", 1), "Touch",
+                                                          juce::NormalisableRange<float>(-1, 1, 0.01f), 0.0f, tattr));
+  p.push_back(std::make_unique<juce::AudioParameterChoice>(ID("room_form", 1), "Room model", juce::StringArray{"Pair", "Even"}, 0));
+  p.push_back(std::make_unique<juce::AudioParameterBool>(ID("cpu_saver", 1), "CPU saver", false));   // on: pruning by audibility (50 dB, floor -100)
   return {p.begin(), p.end()};
+}
+
+void PianoProcessor::touch_table(float touch, uint8_t out[128]) {
+  out[0] = 0;
+  const double g = std::pow(2.0, double(touch));
+  for (int v = 1; v < 128; ++v) {
+    const long r = touch == 0.0f ? long(v) : std::lround(127.0 * std::pow(v / 127.0, g));
+    out[v] = uint8_t(juce::jlimit(1L, 127L, r));
+  }
+}
+
+bool PianoProcessor::default_second_core() { return std::thread::hardware_concurrency() >= 4; }
+
+std::unique_ptr<juce::PropertiesFile> PianoProcessor::open_settings() {
+  juce::PropertiesFile::Options o;
+  o.applicationName = "PianoMM4Plugin";   // %APPDATA%/PianoMM4/PianoMM4Plugin.settings: the standalone wrapper's own file is
+  o.filenameSuffix = ".settings";          // PianoMM4.settings in the same folder (its audio setup and the plugin's state)
+  o.folderName = "PianoMM4";
+  o.osxLibrarySubFolder = "Application Support";
+  o.storageFormat = juce::PropertiesFile::storeAsXML;
+  o.millisecondsBeforeSaving = 0;   // written when a value changes
+  const juce::String over = juce::SystemStats::getEnvironmentVariable("PIANOMM4_SETTINGS", {});   // a test hook: another file
+  if (over.isNotEmpty()) return std::make_unique<juce::PropertiesFile>(juce::File(over), o);
+  return std::make_unique<juce::PropertiesFile>(o);
+}
+
+void PianoProcessor::set_second_core(bool on) {
+  if (auto s = open_settings()) {
+    s->setValue("second_core", on);
+    s->saveIfNeeded();
+  }
+  cores_wanted_.store(on ? 2 : 1);
 }
 
 PianoProcessor::PianoProcessor()
     : AudioProcessor(BusesProperties().withOutput("Output", juce::AudioChannelSet::stereo(), true)),
       params(*this, nullptr, "PianoMM4", layout()) {
+  p_vol_ = params.getRawParameterValue("volume");
+  p_room_ = params.getRawParameterValue("room");
+  p_touch_ = params.getRawParameterValue("touch");
+  p_form_ = params.getRawParameterValue("room_form");
+  p_saver_ = params.getRawParameterValue("cpu_saver");
+  touch_table(0.0f, touch_tab_.data());
+  if (cores_wanted_.load() == 0) {   // the first instance in this process reads the setting; later ones share it
+    const auto s = open_settings();
+    const bool on = s ? s->getBoolValue("second_core", default_second_core()) : default_second_core();
+    cores_wanted_.store(on ? 2 : 1);
+  }
   for (int c = 0; c < 2; ++c) {
     fifo_[c].assign(FN, 0.0f);
     rsout_[c].reserve(8192);
@@ -56,8 +131,8 @@ PianoProcessor::PianoProcessor()
   engine_ = std::make_unique<pn::Engine>();
   const juce::File f = find_bundle();
   if (!f.existsAsFile()) {
-    error_ = "mm4.bin not found (next to the program, in the VST3's Contents/Resources, or " +
-             juce::String(PIANOMM4_BUNDLE) + ")";
+    error_ = "The piano's sound file, mm4.bin, was not found. It belongs next to PianoMM4.exe, "
+             "or in the VST3's Contents/Resources folder.";
     failed_ = true;
     return;
   }
@@ -84,10 +159,10 @@ void PianoProcessor::load_thread(juce::String path) {
     }
     ready_.store(true, std::memory_order_release);
   } catch (const std::exception& e) {
-    error_ = juce::String("bundle failed to load: ") + e.what();
+    error_ = juce::String("The piano's sound file could not be read: ") + e.what();
     failed_ = true;
   } catch (...) {
-    error_ = "bundle failed to load";
+    error_ = "The piano's sound file could not be read.";
     failed_ = true;
   }
 }
@@ -99,6 +174,7 @@ bool PianoProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const {
 void PianoProcessor::prepareToPlay(double sampleRate, int samplesPerBlock) {
   juce::ignoreUnused(samplesPerBlock);
   host_sr_ = sampleRate;
+  host_sr_ui_.store(sampleRate);
   const double esr = 24000.0;   // the engine's rate before the bundle is read; the bundle's is used once loaded
   const double sr = ready_.load(std::memory_order_acquire) ? engine_->sr() : esr;
   setup_rate(sr);
@@ -127,12 +203,13 @@ void PianoProcessor::setup_rate(double sr) {
   // look-ahead (32 engine samples) + one engine block (64) the FIFO may hold beyond what has been played + 1
   const double d_eng = rs_[0].latency() + pn::BLK + 1;
   lat_ = int(std::ceil(d_eng / step_));
+  lat_ui_.store(lat_);
   setLatencySamples(lat_);
 }
 
 void PianoProcessor::queue(const juce::MidiMessage& m, int64_t e) {
   Ev ev{e, -1, 0, 0};
-  if (m.isNoteOn()) ev = {e, 0, m.getNoteNumber(), m.getVelocity()};
+  if (m.isNoteOn()) ev = {e, 0, m.getNoteNumber(), touch_tab_[size_t(m.getVelocity() & 127)]};   // the touch's curve
   else if (m.isNoteOff()) ev = {e, 1, m.getNoteNumber(), 0};
   else if (m.isController()) {
     const int cc = m.getControllerNumber();
@@ -208,21 +285,24 @@ void PianoProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
     ebase_ = E.now();
     started_ = true;
   }
-  const float vol = params.getRawParameterValue("volume")->load();
-  const float room = params.getRawParameterValue("room")->load();
+  const float vol = p_vol_->load();
+  const float room = p_room_->load();
+  const float room_db = room <= kRoomOffDb + 0.05f ? -200.0f : room;   // the knob's minimum: the room silent
   if (vol != vol_applied_) { E.set_gain_db(vol); vol_applied_ = vol; }
-  if (room != room_applied_) { E.set_room_db(room); room_applied_ = room; }
+  if (room_db != room_applied_) { E.set_room_db(room_db); room_applied_ = room_db; }
   const int64_t clock_was = E.now();
-  const int rform = int(params.getRawParameterValue("room_form")->load() + 0.5f);
+  const int rform = int(p_form_->load() + 0.5f);
   if (rform != room_form_applied_) { if (has_even_) E.use_paths(rform == 1); room_form_applied_ = rform; }
-  const int cores = int(params.getRawParameterValue("cores")->load() + 0.5f) + 1;
+  const int cores = cores_wanted_.load(std::memory_order_relaxed);
   if (cores != cores_applied_) { E.set_cores(cores); cores_applied_ = cores; }
   if (const int64_t d = E.now() - clock_was) {   // the room's form and the cores reset the engine, its clock too: the host's clock
     ebase_ += d;                                  // keeps its place on the new one, and so do the events still queued (else every
     for (int i = qh_; i != qt_; i = (i + 1) % QN) q_[i].e += d;   // note sounds late by the time the engine had run)
   }
-  const float pthr = params.getRawParameterValue("prune_thr")->load(), pfl = params.getRawParameterValue("prune_floor")->load();
-  if (pthr != prune_thr_applied_ || pfl != prune_floor_applied_) { E.set_prune(pthr, pfl); prune_thr_applied_ = pthr; prune_floor_applied_ = pfl; }
+  const int saver = p_saver_->load() > 0.5f ? 1 : 0;   // the CPU saver: pruning by audibility, 50 dB under its band, floor -100 dB
+  if (saver != saver_applied_) { E.set_prune(saver ? 50.0f : 0.0f, -100.0f); saver_applied_ = saver; }
+  const float touch = p_touch_->load();
+  if (touch != touch_applied_) { touch_table(touch, touch_tab_.data()); touch_applied_ = touch; }   // 127 pow, no allocation
 
   // transport stop: everything off
   if (auto* ph = getPlayHead()) {
@@ -279,8 +359,21 @@ void PianoProcessor::getStateInformation(juce::MemoryBlock& destData) {
 }
 
 void PianoProcessor::setStateInformation(const void* data, int sizeInBytes) {
-  if (auto xml = getXmlFromBinary(data, sizeInBytes))
-    if (xml->hasTagName(params.state.getType())) params.replaceState(juce::ValueTree::fromXml(*xml));
+  auto xml = getXmlFromBinary(data, sizeInBytes);
+  if (!xml || !xml->hasTagName(params.state.getType())) return;
+  juce::ValueTree vt = juce::ValueTree::fromXml(*xml);
+  // only this version's parameters: older entries (cores, prune_thr, prune_floor) dropped, a missing one at its default
+  for (int i = vt.getNumChildren(); --i >= 0;)
+    if (params.getParameter(vt.getChild(i).getProperty("id").toString()) == nullptr) vt.removeChild(i, nullptr);
+  for (auto* ap : getParameters())
+    if (auto* rp = dynamic_cast<juce::RangedAudioParameter*>(ap))
+      if (!vt.getChildWithProperty("id", rp->paramID).isValid()) {
+        juce::ValueTree c("PARAM");
+        c.setProperty("id", rp->paramID, nullptr);
+        c.setProperty("value", rp->convertFrom0to1(rp->getDefaultValue()), nullptr);
+        vt.appendChild(c, nullptr);
+      }
+  params.replaceState(vt);
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new PianoProcessor(); }

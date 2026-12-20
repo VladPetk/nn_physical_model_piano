@@ -49,4 +49,12 @@ if(PIANO_PLUGIN)
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${ROOM_FILE} "$<TARGET_FILE_DIR:PianoMM4_Standalone>/room_even1.bin")
   target_link_libraries(PianoMM4 PRIVATE mm4core juce::juce_audio_utils juce::juce_audio_processors juce::juce_dsp
     PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_lto_flags)
+
+  # the editor without a host: snapshots of its states, its controls against the parameters, the state (ui_snap OUTDIR)
+  juce_add_console_app(ui_snap PRODUCT_NAME "ui_snap")
+  target_sources(ui_snap PRIVATE plugin/ui_snap.cpp plugin/PluginProcessor.cpp plugin/PluginEditor.cpp)
+  target_include_directories(ui_snap PRIVATE plugin)
+  target_compile_definitions(ui_snap PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 PIANOMM4_BUNDLE="${BUNDLE_FILE}")
+  target_link_libraries(ui_snap PRIVATE mm4core juce::juce_audio_utils juce::juce_audio_processors juce::juce_dsp
+    PUBLIC juce::juce_recommended_config_flags)
 endif()
